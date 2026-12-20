@@ -1,0 +1,55 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "back2black"
+dynamic = ["version"]
+description = "Detect the subject of any photo and swap the background to black, white, a colour, an image or transparent PNG."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+keywords = ["background-removal", "image-processing", "opencv", "grabcut", "tkinter", "png", "transparent"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: X11 Applications",
+    "Intended Audience :: End Users/Desktop",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Topic :: Multimedia :: Graphics",
+]
+dependencies = [
+    "pillow>=9.1",
+    "numpy>=1.22",
+    "opencv-python-headless>=4.6",
+]
+
+[project.optional-dependencies]
+ai = ["rembg[cpu]>=2.0"]
+dnd = ["tkinterdnd2>=0.3"]
+dev = ["pytest>=7", "ruff>=0.4"]
+
+[project.scripts]
+back2black = "back2black.cli:main"
+
+[project.gui-scripts]
+back2black-gui = "back2black.gui:run_gui"
+
+[tool.setuptools.dynamic]
+version = { attr = "back2black.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py39"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B"]
+ignore = ["B904"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+filterwarnings = ["error::DeprecationWarning:back2black.*"]
