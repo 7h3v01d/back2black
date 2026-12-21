@@ -23,7 +23,10 @@ def app():
     a.geometry("1100x800+0+0")
     a.engine_var.set("classic")          # deterministic, no model download
     yield a
-    a.destroy()
+    try:
+        a.destroy()
+    except tkinter.TclError:             # a test may already have closed the window
+        pass
     gc.collect()                         # drop Tk images on the main thread
 
 
@@ -176,3 +179,80 @@ def test_glow_and_region_overlays_render(app, scene_path):
     app._set_tool("box")
     app._update_overlay()
     assert not app.canvas.find_withtag("ovl")
+
+
+def test_save_png_with_soft_edges(app, scene_path, tmp_path, monkeypatch):
+    pytest.importorskip("pymatting")
+    from PIL import Image
+
+    app.load_path(str(scene_path))
+    wait_for_mask(app)
+    dst = tmp_path / "saved.png"
+    monkeypatch.setattr(gui.filedialog, "asksaveasfilename", lambda **k: str(dst))
+    app.bg_var.set("transparent")
+    app.soft.set(True)
+    app.save()
+    wait_idle(app, timeout=120)                     # saving runs in the background
+    out = Image.open(dst)
+    a = np.array(out)[..., 3]
+    assert out.mode == "RGBA" and a[150, 120] == 255 and a[5, 5] == 0
+
+
+def test_ticking_soft_edges_warms_up_once(app, scene_path):
+    pytest.importorskip("pymatting")
+    app.load_path(str(scene_path))
+    wait_for_mask(app)
+    app.soft.set(True)
+    app._soft_changed()
+    assert app._soft_warm and "PREPARING" in app.status.cget("text")
+    t = time.time()
+    while "READY" not in app.status.cget("text") and time.time() - t < 120:
+        pump(app, 0.1)
+    assert "READY" in app.status.cget("text")
+    app._soft_changed()                                   # second tick: no second warm-up
+    assert "SOLVED WHEN YOU SAVE" in app.status.cget("text")
+
+
+def test_settings_restored_and_saved(app, tmp_path):
+    import json
+
+    from back2black import settings
+
+    a = app
+    a.bg_var.set("white")
+    a.feather.set(2.5)
+    a.brush.set(55)
+    a.soft.set(False)
+    a.tool.set("wand")
+    a.last_dir = str(tmp_path)
+    a._on_close()                               # writes settings, destroys window
+    saved = json.loads(settings.settings_path().read_text(encoding="utf-8"))
+    assert saved["bg"] == "white" and saved["brush"] == 55 and saved["tool"] == "wand"
+    assert saved["last_dir"] == str(tmp_path)
+
+    b = gui.App()
+    try:
+        assert b.bg_var.get() == "white"
+        assert b.feather.get() == 2.5 and b.brush.get() == 55
+        assert b.tool.get() == "wand" and b.last_dir == str(tmp_path)
+    finally:
+        b.destroy()
+        gc.collect()
+
+
+def test_missing_background_image_falls_back(app, tmp_path):
+    from back2black import settings
+
+    settings.save(dict(settings.DEFAULTS, bg="image", bg_image=str(tmp_path / "gone.png"),
+                       last_dir=str(tmp_path / "gone")))
+    b = gui.App()
+    try:
+        assert b.bg_var.get() == "black" and b.bg_image is None and b.last_dir == ""
+    finally:
+        b.destroy()
+        gc.collect()
+
+
+def test_last_dir_follows_opened_file(app, scene_path):
+    app.load_path(scene_path)
+    assert app.last_dir == str(scene_path.parent)

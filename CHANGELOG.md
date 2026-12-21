@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.3.0
+
+- **Standalone apps**: `packaging/build.py` builds a Python-free app with PyInstaller
+  (lite or `--ai`), and `.github/workflows/release.yml` builds Windows, macOS and Linux on a
+  `v*` tag and publishes them. The frozen app has a `--selftest` check.
+- **Settings are remembered** between sessions (background, colour/image, engine, model,
+  edge sliders, soft edges, tool, brush, tolerance, snap, glow) in a small validated JSON
+  file; damaged files or bad values fall back to defaults.
+- **Dialogs open in the last-used folder** (open, save, batch, background image).
+- **App icon**, drawn in code (`back2black.icon`), used for the window and the builds.
+
+## 1.2.0
+
+- **Soft edges for hair, fur and glass** (`--soft-edges`, GUI checkbox; optional `pymatting`,
+  install with the `soft` extra). Solves real partial transparency around the outline instead
+  of a hard, feathered edge. About 4 s for a 12 MP photo.
+- First use compiles the matting code once (up to ~30 s, cached afterwards). The GUI prepares
+  it in the background as soon as the box is ticked; the CLI prints a note.
+- **Saving now runs in the background**, so the window never freezes on large images.
+- Save is ignored while another operation is running.
+
 ## 1.1.0
 
 Better detection, and tools to guide it.

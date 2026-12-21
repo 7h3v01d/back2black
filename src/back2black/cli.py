@@ -12,6 +12,7 @@ from .engine import (
     process,
     process_folder,
     rembg_available,
+    soft_edges_available,
     validate_bg,
 )
 
@@ -34,6 +35,9 @@ def main(argv=None):
                          "ai = rembg neural model; classic = OpenCV GrabCut")
     ap.add_argument("--model", default=DEFAULT_MODEL,
                     help="AI model: " + ", ".join(AI_MODELS) + " (default %(default)s)")
+    ap.add_argument("--soft-edges", action="store_true",
+                    help="solve hair / fur / fine-edge transparency from the photo "
+                         "(needs: pip install pymatting)")
     ap.add_argument("--no-clean", action="store_true",
                     help="keep the original edge colours (skip edge-halo removal)")
     ap.add_argument("--feather", type=float, default=1.2)
@@ -52,19 +56,25 @@ def main(argv=None):
         print('tip: install the AI engine for much better results: pip install "back2black[ai]"',
               file=sys.stderr)
 
+    if a.soft_edges and not soft_edges_available():
+        print('note: pymatting not installed (pip install "back2black[soft]"); '
+              "soft edges skipped", file=sys.stderr)
+    elif a.soft_edges:
+        print("note: the first soft-edges run compiles the matting code (up to ~30 s); "
+              "later runs are fast", file=sys.stderr)
     src = Path(a.path)
     if src.is_dir():
         done, fails, outdir = process_folder(
             src, a.output, a.bg, a.engine, a.feather, a.shift,
             progress=lambda i, n, name: print(f"[{i}/{n}] {name}"),
-            model=a.model, clean=not a.no_clean)
+            model=a.model, clean=not a.no_clean, soft=a.soft_edges)
         print(f"{done} saved to {outdir}")
         for n, e in fails:
             print(f"FAILED {n}: {e}", file=sys.stderr)
         return 1 if fails else 0
 
     out = process(load_image(src), a.bg, a.engine, a.feather, a.shift,
-                  model=a.model, clean=not a.no_clean)
+                  model=a.model, clean=not a.no_clean, soft=a.soft_edges)
     dst = Path(a.output) if a.output else src.with_name(f"{src.stem}_{bg_tag(a.bg)}.png")
     out.save(dst, "PNG")
     print(f"saved {dst}")

@@ -12,6 +12,7 @@ Includes a dark industrial desktop app with a smart touch-up brush, and a comman
   - **Classic engine** (OpenCV GrabCut): no download. It tries several strategies and keeps the one whose outline follows real edges.
 - **Backgrounds:** black, white, transparent PNG, any `#hex` colour, or a picture (cover-fitted and centre-cropped).
 - **Clean edges:** edge-halo removal (no fringe of the old background), feather, grow/shrink.
+- **Soft edges for hair and fur:** solves real partial transparency from the photo (optional `pymatting`).
 - **Tools to guide detection when it picks the wrong thing**
   - **Magic wand:** click a region to add it, right-click to remove it. It stops at image edges.
   - **Edge glow:** detected edges light up around the cursor, so you can see where the wand and brush will stop.
@@ -32,6 +33,14 @@ Original, classic engine, AI engine (sample photos from scikit-image's data set)
 The classic engine is a capable fallback for clear subjects (the cup) but struggles with busy scenes (the cat, the astronaut's helmet).
 Install the AI extra for reliable results, or use the wand, box and refine tools to steer the classic engine.
 
+### Soft edges (hair, fur, glass)
+
+A hard cut-out cannot represent a single strand of hair. **Soft edges** looks at the photo's own colours around the outline and solves a proper alpha channel there. Plain AI cut-out on the left, with soft edges on the right (on white):
+
+![Hard vs soft edges](docs/soft_edges.png)
+
+It is applied when you save or batch-process (about 4 s for a 12 MP photo). The first ever run compiles the matting code once, which takes up to about 30 s; after that it is cached on disk. In the GUI, ticking the box starts that one-off preparation in the background.
+
 ## Install
 
 Requires Python 3.9+ with Tkinter (included with the python.org installers for Windows and macOS).
@@ -39,7 +48,7 @@ Requires Python 3.9+ with Tkinter (included with the python.org installers for W
 ```bash
 git clone <your repository url>
 cd back2Black
-pip install ".[all]"        # recommended: AI engine + drag and drop
+pip install ".[all]"        # recommended: AI engine + soft edges + drag and drop
 ```
 
 Or choose the pieces you want:
@@ -47,10 +56,26 @@ Or choose the pieces you want:
 ```bash
 pip install .               # classic engine only
 pip install ".[ai]"         # + rembg AI engine (downloads a ~170 MB model on first use)
+pip install ".[soft]"       # + soft edges for hair and fur (pymatting)
 pip install ".[dnd]"        # + drag and drop onto the window
 ```
 
 On Debian/Ubuntu, Tkinter is a separate package: `sudo apt install python3-tk`.
+
+### No Python? Download the app
+
+Each [release](../../releases) has zips for Windows, macOS and Linux: unzip and run
+`back2Black`. **`lite`** is small and uses the classic engine; **`ai`** adds the AI engine and
+soft edges (about 300 MB, and it downloads a ~170 MB model on first use). The builds are not
+code-signed, so Windows SmartScreen or macOS Gatekeeper will warn the first time (Windows:
+More info, Run anyway; macOS: right-click, Open).
+
+### Remembered settings
+
+The GUI remembers its options (background, engine, sliders, tool, last folder) between
+sessions in `settings.json`: `%APPDATA%\back2Black` on Windows,
+`~/Library/Application Support/back2Black` on macOS, `~/.config/back2black` on Linux.
+Delete the file to reset. Set `BACK2BLACK_CONFIG_DIR` to use another folder.
 
 ## Use
 
@@ -69,6 +94,7 @@ back2black photo.jpg --bg "#ff7a00"                  # solid colour
 back2black photo.jpg --bg sky.jpg                    # picture background
 back2black ./photos --bg black                       # whole folder -> ./photos/back2black_out/
 back2black photo.jpg --engine ai --model isnet-general-use --feather 2
+back2black portrait.jpg --bg transparent --soft-edges   # hair and fur detail
 ```
 
 | Option | Meaning |
@@ -78,6 +104,7 @@ back2black photo.jpg --engine ai --model isnet-general-use --feather 2
 | `--model` | AI model: `u2net` (default), `isnet-general-use`, `u2netp` (small, fast), `silueta` |
 | `--feather` | Edge softness in pixels (default `1.2`) |
 | `--shift` | Grow (`+`) or shrink (`-`) the cut-out edge in pixels |
+| `--soft-edges` | Solve hair / fur transparency from the photo (needs the `soft` extra; ignores `--feather`) |
 | `--no-clean` | Skip edge-halo removal |
 | `-o, --output` | Output file, or output folder when the input is a folder |
 
@@ -106,7 +133,7 @@ Passing a folder processes every `png / jpg / jpeg / webp / bmp / tif / tiff` in
 2. Hover with the **wand**: the glowing edges and the green region preview show what a click would select. Click regions that belong to the subject; right-click regions that don't. Adjust **Tolerance** if the region is too small or leaks.
 3. Or drag a **box** around the subject and let GrabCut find its outline.
 4. Mark a few more areas with **keep** / **erase** and press **Refine**. Everything you marked is treated as certain, and the rest is re-computed around it.
-5. Finish edges with the snapping brush, then **Save PNG**.
+5. Finish edges with the snapping brush, tick **Soft edges** for hair and fur, then **Save PNG**.
 
 **Tolerance** controls how different a colour can be and still count as the same region, for both the wand and the snapping brush.
 Raise it for shaded or textured areas, lower it when subject and background are close in colour.
@@ -115,7 +142,7 @@ Soft shadows, hair and fur have no crisp edge to snap to; switch snapping off (`
 ## How it works
 
 1. **Detect:** the AI engine produces the mask, or the classic engine runs GrabCut three ways (assuming the border colour is background, assuming the subject sits inside the frame, or seeding from what stands out in colour near the centre). It keeps the candidate whose outline best follows real image edges, then snaps that outline to the photo with a guided filter.
-2. **Refine:** the mask edge is grown or shrunk, then feathered into an alpha channel.
+2. **Refine:** the mask edge is grown or shrunk, then feathered into an alpha channel. With soft edges, a band around the outline is instead solved with closed-form matting against the photo's colours.
 3. **Compose:** edge pixels that still carry the old background colour are replaced with nearby subject colours (no halo), then the subject is pasted over the chosen background or saved as a transparent PNG.
 4. **Wand and snap brush:** the image is converted to Lab colour and a scale-aware edge map is built once. The wand floods every pixel of similar colour connected to the click without crossing an edge; each brush dab does the same inside the brush circle.
 5. **Refine button:** the pixels you marked become hard constraints for another GrabCut pass, started both from the current mask and from your marks alone, keeping whichever gives the better outline.
@@ -141,7 +168,7 @@ xvfb-run -a pytest          # Linux without a display
 ```
 src/back2black/
   detect.py   AI + classic detection, hint-guided refinement
-  matting.py  edge snapping (guided filter) and halo removal
+  matting.py  edge snapping (guided filter), halo removal, hair/fur matting
   engine.py   alpha, backgrounds, batch processing (no GUI imports)
   snap.py     wand, snapping brush, glow overlays
   gui.py      Tkinter application
@@ -149,12 +176,19 @@ src/back2black/
 tests/        pytest suite
 ```
 
-### Standalone app (optional, not covered by CI)
+### Standalone app
 
 ```bash
-pip install pyinstaller
-pyinstaller --noconsole --onefile --name back2Black packaging/pyinstaller_entry.py
+pip install pyinstaller ".[dnd]"            # add ".[all]" for the AI build
+python packaging/build.py                   # lite build  -> dist/back2Black-<version>-<os>.zip
+python packaging/build.py --ai              # with AI engine and soft edges (large)
+dist/back2Black/back2Black --selftest       # headless check of the frozen app (--selftest-ai for AI)
 ```
+
+PyInstaller cannot cross-compile, so build on the OS you are targeting. Pushing a tag such as
+`v1.3.0` runs `.github/workflows/release.yml`, which builds Windows, macOS and Linux (lite and
+AI), runs the self-test on each, and attaches the zips to a GitHub release.
+`packaging/make_icon.py` regenerates the icon files from `back2black/icon.py`.
 
 ## License
 

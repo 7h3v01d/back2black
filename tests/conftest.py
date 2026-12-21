@@ -35,3 +35,9 @@ def scene_path(tmp_path, scene):
 @pytest.fixture
 def scene_image(scene):
     return Image.fromarray(cv2.cvtColor(scene[0], cv2.COLOR_BGR2RGB))
+
+
+@pytest.fixture(autouse=True)
+def _isolated_config(tmp_path, monkeypatch):
+    """Never read or write the developer's real settings file."""
+    monkeypatch.setenv("BACK2BLACK_CONFIG_DIR", str(tmp_path / "cfg"))

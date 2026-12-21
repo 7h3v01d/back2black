@@ -9,6 +9,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from . import settings as prefs
 from .detect import (
     AI_MODELS,
     DEFAULT_MODEL,
@@ -26,7 +27,10 @@ from .engine import (
     process_folder,
     refine_alpha,
     rembg_available,
+    soft_edges_available,
 )
+from .icon import make_icon
+from .matting import warm_up_soft_edges
 from .snap import (
     edge_glow_overlay,
     prepare_snap,
@@ -66,6 +70,11 @@ if HAVE_TK:
             self.geometry("1180x800")
             self.minsize(940, 760)
             self.configure(bg=BG)
+            try:                      # window / taskbar icon; cosmetic only
+                self._icon = ImageTk.PhotoImage(make_icon(64))
+                self.iconphoto(True, self._icon)
+            except Exception:
+                self._icon = None
 
             self.src = None          # PIL source image (RGB, full-res)
             self.mask = None         # full-res uint8 mask (editable)
@@ -94,6 +103,8 @@ if HAVE_TK:
             self.engine_var = tk.StringVar(value="auto")
             self.model_var = tk.StringVar(value=DEFAULT_MODEL)
             self.clean = tk.BooleanVar(value=True)     # remove old-background halo
+            self.soft = tk.BooleanVar(value=False)     # hair / fur matting (on save)
+            self._soft_warm = False
             self.glow = tk.BooleanVar(value=True)      # glowing edge flashlight
             self.hints = None                          # 1 = marked subject, 2 = marked background
             self._box = None                           # rubber-band rectangle (image coords)
@@ -112,9 +123,64 @@ if HAVE_TK:
             self._snap_lab = self._snap_edges = None
             self._snap_ref = None
 
+            self.last_dir = ""
+            self._apply_settings(prefs.load())
             self._build()
             self._bind_events()
+            self.protocol("WM_DELETE_WINDOW", self._on_close)
+            if self.soft.get():
+                self.after(800, self._soft_changed)
             self.after(60, self._poll)
+
+        # ---------- remembered settings ----------
+        def _apply_settings(self, d):
+            self.bg_var.set(d["bg"])
+            self.custom_color = d["custom_color"]
+            if d["bg_image"] and Path(d["bg_image"]).is_file():
+                self.bg_image = Path(d["bg_image"])
+            if self.bg_var.get() == "image" and self.bg_image is None:
+                self.bg_var.set("black")
+            self.engine_var.set(d["engine"])
+            self.model_var.set(d["model"])
+            self.feather.set(d["feather"])
+            self.shift.set(d["shift"])
+            self.clean.set(d["clean"])
+            self.soft.set(d["soft"])
+            self.brush.set(d["brush"])
+            self.tol.set(d["tol"])
+            self.snap.set(d["snap"])
+            self.glow.set(d["glow"])
+            self.tool.set(d["tool"])
+            if d["last_dir"] and Path(d["last_dir"]).is_dir():
+                self.last_dir = d["last_dir"]
+
+        def _current_settings(self):
+            return {
+                "bg": self.bg_var.get(), "custom_color": self.custom_color,
+                "bg_image": str(self.bg_image) if self.bg_image else "",
+                "engine": self.engine_var.get(), "model": self.model_var.get(),
+                "feather": self.feather.get(), "shift": self.shift.get(),
+                "clean": self.clean.get(), "soft": self.soft.get(),
+                "brush": self.brush.get(), "tol": self.tol.get(),
+                "snap": self.snap.get(), "glow": self.glow.get(),
+                "tool": self.tool.get(), "last_dir": self.last_dir,
+            }
+
+        def _on_close(self):
+            try:
+                prefs.save(self._current_settings())
+            except Exception:           # never block closing the window
+                pass
+            self.destroy()
+
+        def _remember_dir(self, p):
+            p = Path(p)
+            d = p if p.is_dir() else p.parent
+            if d.is_dir():
+                self.last_dir = str(d)
+
+        def _dialog_dir(self):
+            return self.last_dir or None
 
         # ---------- layout ----------
         def _build(self):
@@ -173,12 +239,15 @@ if HAVE_TK:
                 om["menu"].config(bg=EDGE, fg=FG, font=("Consolas", 9))
                 om.pack(side="left", fill="x", expand=True)
             else:
-                tk.Label(side, text='AI: pip install "back2black[ai]"', bg=PANEL, fg=DIM,
+                tk.Label(side, text=('AI: get the "-ai" download' if getattr(sys, "frozen", False)
+                                    else 'AI: pip install "back2black[ai]"'), bg=PANEL, fg=DIM,
                          font=("Consolas", 8)).pack(anchor="w", padx=16)
 
             self._section(side, "EDGE")
             self._slider(side, "FEATHER", self.feather, 0, 8, 0.1)
             self._slider(side, "GROW/SHRINK", self.shift, -10, 10, 1)
+            self._check(side, "SOFT EDGES: HAIR/FUR (ON SAVE)", self.soft, self._soft_changed,
+                        enabled=soft_edges_available())
 
             self._section(side, "TOOLS")
             r = tk.Frame(side, bg=PANEL)
@@ -248,10 +317,12 @@ if HAVE_TK:
             else:
                 w.pack(fill="x", padx=14)
 
-        def _check(self, parent, text, var, cmd, side=None):
-            w = tk.Checkbutton(parent, text=text, variable=var, command=cmd, bg=PANEL, fg=FG,
-                               selectcolor=BG, activebackground=PANEL, activeforeground=ACCENT,
-                               font=MONO, anchor="w", bd=0, highlightthickness=0, takefocus=0)
+        def _check(self, parent, text, var, cmd, side=None, enabled=True):
+            w = tk.Checkbutton(parent, text=text, variable=var, command=cmd, bg=PANEL,
+                               fg=FG if enabled else DIM, selectcolor=BG,
+                               activebackground=PANEL, activeforeground=ACCENT,
+                               font=MONO, anchor="w", bd=0, highlightthickness=0, takefocus=0,
+                               state="normal" if enabled else "disabled")
             if side:
                 w.pack(side=side, padx=3)
             else:
@@ -325,7 +396,7 @@ if HAVE_TK:
 
         def pick_bg_image(self):
             p = filedialog.askopenfilename(
-                title="Background image",
+                title="Background image", initialdir=self._dialog_dir(),
                 filetypes=[("Images", "*.png *.jpg *.jpeg *.webp *.bmp *.tif *.tiff")])
             if not p:
                 return
@@ -335,6 +406,7 @@ if HAVE_TK:
                 messagebox.showerror("back2Black", f"Cannot open image:\n{e}")
                 return
             self.bg_image = Path(p)
+            self._remember_dir(p)
             self.bg_var.set("image")
             self._render()
 
@@ -344,6 +416,24 @@ if HAVE_TK:
             if self.bg_image is None:          # cancelled
                 self.bg_var.set("black")
             self._render()
+
+        def _soft_changed(self):
+            if not self.soft.get():
+                return
+            if self._soft_warm:
+                self.set_status("SOFT EDGES: SOLVED WHEN YOU SAVE")
+                return
+            self._soft_warm = True
+            self.set_status("PREPARING SOFT EDGES (FIRST TIME ONLY, UP TO 30 S)...")
+
+            def work():
+                try:
+                    warm_up_soft_edges()
+                    self.q.put(lambda: self.set_status("SOFT EDGES READY: SOLVED WHEN YOU SAVE"))
+                except Exception as exc:
+                    self.q.put(lambda err=exc: self._fail(err))
+
+            threading.Thread(target=work, daemon=True).start()
 
         def set_status(self, msg):
             self.status.config(text=msg.upper())
@@ -359,6 +449,7 @@ if HAVE_TK:
         # ---------- loading / detection ----------
         def open_image(self):
             p = filedialog.askopenfilename(
+                initialdir=self._dialog_dir(),
                 filetypes=[("Images", "*.png *.jpg *.jpeg *.webp *.bmp *.tif *.tiff")])
             if p:
                 self.load_path(p)
@@ -370,6 +461,7 @@ if HAVE_TK:
                 messagebox.showerror("back2Black", f"Cannot open image:\n{e}")
                 return
             self.src, self.path, self.mask = img, Path(p), None
+            self._remember_dir(p)
             self.hints = np.zeros((img.height, img.width), np.uint8)
             self._wand_cache = None
             self.fit = True
@@ -427,17 +519,20 @@ if HAVE_TK:
             if self.busy:
                 return
             if folder is None:
-                folder = filedialog.askdirectory(title="Folder of images to process")
+                folder = filedialog.askdirectory(
+                    title="Folder of images to process", initialdir=self._dialog_dir())
             if not folder:
                 return
             folder = Path(folder)
+            self._remember_dir(folder)
             if not list_images(folder):
                 messagebox.showinfo("back2Black", "No images found in that folder.")
                 return
             self.busy = True
             cfg = dict(bg=self._bg_spec(), engine=self.engine_var.get(),
                        feather=self.feather.get(), shift=self.shift.get(),
-                       model=self.model_var.get(), clean=self.clean.get())
+                       model=self.model_var.get(), clean=self.clean.get(),
+                       soft=self.soft.get())
 
             def prog(i, n, name):
                 self.q.put(lambda: self.set_status(f"BATCH {i}/{n}  {name}"))
@@ -911,18 +1006,40 @@ if HAVE_TK:
 
         # ---------- save ----------
         def save(self):
+            if self.busy:
+                self.set_status("BUSY: TRY AGAIN IN A MOMENT")
+                return
             if self.src is None or self.mask is None:
                 messagebox.showinfo("back2Black", "Nothing to save yet.")
                 return
             bg = self._bg_spec()
             p = filedialog.asksaveasfilename(
-                defaultextension=".png", initialdir=str(self.path.parent),
+                defaultextension=".png", initialdir=self._save_dir(),
                 initialfile=f"{self.path.stem}_{bg_tag(bg)}.png", filetypes=[("PNG", "*.png")])
-            if p:
-                out = process(self.src, bg, mask=self.mask, feather=self.feather.get(),
-                              shift=self.shift.get(), clean=self.clean.get())
-                out.save(p, "PNG")
-                self.set_status(f"SAVED {Path(p).name}")
+            if not p:
+                return
+            self.busy = True
+            self.set_status("SAVING...")
+            src, mask = self.src, self.mask.copy()
+            opts = dict(feather=self.feather.get(), shift=self.shift.get(),
+                        clean=self.clean.get(), soft=self.soft.get())
+
+            def work():
+                try:
+                    process(src, bg, mask=mask, **opts).save(p, "PNG")
+                    self.q.put(lambda: self._saved(p))
+                except Exception as exc:
+                    self.q.put(lambda err=exc: self._fail(err))
+
+            threading.Thread(target=work, daemon=True).start()
+
+        def _save_dir(self):
+            return self.last_dir or str(self.path.parent)
+
+        def _saved(self, path):
+            self.busy = False
+            self._remember_dir(path)
+            self.set_status(f"SAVED {Path(path).name}")
 
 
 def run_gui():

@@ -17,7 +17,7 @@ from .detect import (  # noqa: F401  (re-exported: public API)
     refine_with_hints,
     rembg_available,
 )
-from .matting import decontaminate
+from .matting import decontaminate, matte_alpha, soft_edges_available
 
 BG_COLORS = {"black": (0, 0, 0), "white": (255, 255, 255)}
 IMG_EXT = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
@@ -88,6 +88,17 @@ def background_image(spec: str, size) -> Image.Image:
     return _cached_bg(spec, tuple(size)).copy()
 
 
+def make_alpha(img: Image.Image, mask: np.ndarray, feather: float = 1.2, shift: int = 0,
+               soft: bool = False) -> Image.Image:
+    """Final alpha channel. soft=True solves hair / fur detail from the photo (needs pymatting)
+    and skips feathering, which would blur the fine strands; otherwise the hard mask edge is
+    feathered."""
+    if soft and soft_edges_available():
+        base = np.array(refine_alpha(mask, 0, shift))
+        return Image.fromarray(matte_alpha(np.array(img.convert("RGB")), base))
+    return refine_alpha(mask, feather, shift)
+
+
 def compose(img: Image.Image, alpha: Image.Image, bg: str, clean: bool = True) -> Image.Image:
     """Paste `img` over background `bg` through `alpha`.
 
@@ -107,10 +118,10 @@ def compose(img: Image.Image, alpha: Image.Image, bg: str, clean: bool = True) -
 
 
 def process(img: Image.Image, bg="black", engine="auto", feather=1.2, shift=0,
-            mask=None, model=DEFAULT_MODEL, clean=True) -> Image.Image:
+            mask=None, model=DEFAULT_MODEL, clean=True, soft=False) -> Image.Image:
     if mask is None:
         mask = detect_mask(img, engine, model)
-    return compose(img, refine_alpha(mask, feather, shift), bg, clean)
+    return compose(img, make_alpha(img, mask, feather, shift, soft), bg, clean)
 
 
 def list_images(folder: Path):
@@ -119,7 +130,7 @@ def list_images(folder: Path):
 
 
 def process_folder(folder, outdir=None, bg="black", engine="auto", feather=1.2,
-                   shift=0, progress=None, model=DEFAULT_MODEL, clean=True):
+                   shift=0, progress=None, model=DEFAULT_MODEL, clean=True, soft=False):
     """Process every image in `folder` (non-recursive). Returns (done, failures)."""
     validate_bg(bg)
     folder = Path(folder)
@@ -131,7 +142,8 @@ def process_folder(folder, outdir=None, bg="black", engine="auto", feather=1.2,
         if progress:
             progress(i, len(files), p.name)
         try:
-            out = process(load_image(p), bg, engine, feather, shift, model=model, clean=clean)
+            out = process(load_image(p), bg, engine, feather, shift, model=model, clean=clean,
+                          soft=soft)
             out.save(outdir / f"{p.stem}_{bg_tag(bg)}.png", "PNG")
             done += 1
         except Exception as e:  # keep going; report at the end
