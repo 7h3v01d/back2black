@@ -12,6 +12,7 @@ Includes a dark industrial desktop app with a smart touch-up brush, and a comman
   - **Classic engine** (OpenCV GrabCut): no download. It tries several strategies and keeps the one whose outline follows real edges.
 - **Backgrounds:** black, white, transparent PNG, any `#hex` colour, or a picture (cover-fitted and centre-cropped).
 - **Clean edges:** edge-halo removal (no fringe of the old background), feather, grow/shrink.
+- **Finishing:** drop shadow, trim to subject, square canvas and a maximum size, for product shots and avatars.
 - **Soft edges for hair and fur:** solves real partial transparency from the photo (optional `pymatting`).
 - **Tools to guide detection when it picks the wrong thing**
   - **Magic wand:** click a region to add it, right-click to remove it. It stops at image edges.
@@ -106,6 +107,10 @@ back2black portrait.jpg --bg transparent --soft-edges   # hair and fur detail
 | `--shift` | Grow (`+`) or shrink (`-`) the cut-out edge in pixels |
 | `--soft-edges` | Solve hair / fur transparency from the photo (needs the `soft` extra; ignores `--feather`) |
 | `--no-clean` | Skip edge-halo removal |
+| `--shadow` | Soft drop shadow, strength `0`-`1` (default `0` = off). Visible on light, colour, image and transparent backgrounds |
+| `--trim` | Crop to the subject, plus 5% padding |
+| `--square` | Pad the result to a square (filled with the background colour, or transparent) |
+| `--max-size` | Shrink so the longest side is at most this many pixels |
 | `-o, --output` | Output file, or output folder when the input is a folder |
 
 Passing a folder processes every `png / jpg / jpeg / webp / bmp / tif / tiff` in it (not recursive).
@@ -125,6 +130,7 @@ Passing a folder processes every `png / jpg / jpeg / webp / bmp / tif / tiff` in
 | Pan | Shift + left-drag, or middle mouse |
 | Fit / 100% | `0` / `1` |
 | Compare with original | Hold `Space` |
+| Drop shadow, trim, square, max size | **Output** section (shadow shows in the preview; the rest apply when saving) |
 | Undo | `Ctrl+Z` |
 
 **A typical workflow when detection picks the wrong thing**
@@ -133,7 +139,7 @@ Passing a folder processes every `png / jpg / jpeg / webp / bmp / tif / tiff` in
 2. Hover with the **wand**: the glowing edges and the green region preview show what a click would select. Click regions that belong to the subject; right-click regions that don't. Adjust **Tolerance** if the region is too small or leaks.
 3. Or drag a **box** around the subject and let GrabCut find its outline.
 4. Mark a few more areas with **keep** / **erase** and press **Refine**. Everything you marked is treated as certain, and the rest is re-computed around it.
-5. Finish edges with the snapping brush, tick **Soft edges** for hair and fur, then **Save PNG**.
+5. Finish edges with the snapping brush, tick **Soft edges** for hair and fur, add a **drop shadow** or **trim / square / max size** if you want them, then **Save PNG**.
 
 **Tolerance** controls how different a colour can be and still count as the same region, for both the wand and the snapping brush.
 Raise it for shaded or textured areas, lower it when subject and background are close in colour.

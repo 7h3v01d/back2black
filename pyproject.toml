@@ -27,8 +27,9 @@ dependencies = [
 [project.optional-dependencies]
 ai = ["rembg[cpu]>=2.0"]
 dnd = ["tkinterdnd2>=0.3"]
-all = ["rembg[cpu]>=2.0", "tkinterdnd2>=0.3"]
-dev = ["pytest>=7", "ruff>=0.4"]
+soft = ["pymatting>=1.1"]
+all = ["rembg[cpu]>=2.0", "tkinterdnd2>=0.3", "pymatting>=1.1"]
+dev = ["pytest>=7", "ruff>=0.4", "pymatting>=1.1"]
 
 [project.scripts]
 back2black = "back2black.cli:main"

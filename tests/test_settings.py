@@ -65,3 +65,21 @@ def test_per_os_locations(monkeypatch, tmp_path):
     monkeypatch.setattr(settings.sys, "platform", "linux")
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     assert settings.config_dir() == tmp_path / "xdg" / "back2black"
+
+
+def test_every_gui_background_choice_is_remembered(tmp_path):
+    """Regression: 'transparent' (the GUI's value for ALPHA) used to be rejected."""
+    p = tmp_path / "s.json"
+    for bg in ("black", "white", "transparent", "color", "image"):
+        settings.save(dict(settings.DEFAULTS, bg=bg), p)
+        assert settings.load(p)["bg"] == bg
+
+
+def test_output_options_round_trip_and_validate(tmp_path):
+    p = tmp_path / "s.json"
+    settings.save(dict(settings.DEFAULTS, shadow=35, trim=True, square=True, max_side=1024), p)
+    got = settings.load(p)
+    assert (got["shadow"], got["trim"], got["square"], got["max_side"]) == (35, True, True, 1024)
+    p.write_text(json.dumps({"shadow": 500, "max_side": 777, "trim": "yes"}), encoding="utf-8")
+    got = settings.load(p)
+    assert (got["shadow"], got["max_side"], got["trim"]) == (0, 0, False)

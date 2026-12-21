@@ -256,3 +256,44 @@ def test_missing_background_image_falls_back(app, tmp_path):
 def test_last_dir_follows_opened_file(app, scene_path):
     app.load_path(scene_path)
     assert app.last_dir == str(scene_path.parent)
+
+
+def test_output_options_saved_restored_and_applied(app, tmp_path):
+    from back2black import settings
+
+    app.shadow.set(40)
+    app.trim.set(True)
+    app.square.set(True)
+    app.max_side.set("512")
+    assert app._export_fx() == dict(shadow=0.4, trim=True, square=True, max_side=512)
+    app._on_close()
+    saved = settings.load()
+    assert (saved["shadow"], saved["trim"], saved["square"], saved["max_side"]) == (
+        40, True, True, 512)
+    b = gui.App()
+    try:
+        assert b.shadow.get() == 40 and b.trim.get() and b.square.get()
+        assert b.max_side.get() == "512"
+        b.max_side.set("OFF")
+        assert b._export_fx()["max_side"] == 0
+    finally:
+        b.destroy()
+        gc.collect()
+
+
+def test_save_uses_export_options(app, scene_path, monkeypatch, tmp_path):
+    from PIL import Image
+
+    app.load_path(scene_path)
+    wait_for_mask(app)
+    dst = tmp_path / "out.png"
+    monkeypatch.setattr(gui.filedialog, "asksaveasfilename", lambda **k: str(dst))
+    app.bg_var.set("transparent")
+    app.trim.set(True)
+    app.square.set(True)
+    app.max_side.set("512")
+    app.shadow.set(50)
+    app.save()
+    wait_idle(app)
+    im = Image.open(dst)
+    assert im.width == im.height <= 512

@@ -18,6 +18,7 @@ from .detect import (
 )
 from .engine import (
     IMG_EXT,
+    MAX_SIDES,
     bg_tag,
     compose,
     detect_mask,
@@ -106,6 +107,10 @@ if HAVE_TK:
             self.soft = tk.BooleanVar(value=False)     # hair / fur matting (on save)
             self._soft_warm = False
             self.glow = tk.BooleanVar(value=True)      # glowing edge flashlight
+            self.shadow = tk.IntVar(value=0)           # drop shadow strength, percent
+            self.trim = tk.BooleanVar(value=False)     # crop to subject on save
+            self.square = tk.BooleanVar(value=False)   # pad to square on save
+            self.max_side = tk.StringVar(value="OFF")
             self.hints = None                          # 1 = marked subject, 2 = marked background
             self._box = None                           # rubber-band rectangle (image coords)
             self._hover = None
@@ -132,6 +137,14 @@ if HAVE_TK:
                 self.after(800, self._soft_changed)
             self.after(60, self._poll)
 
+        _SIZE_LABELS = tuple("OFF" if v == 0 else str(v) for v in MAX_SIDES)
+
+        def _export_fx(self):
+            """Shadow / trim / square / size options for the final file."""
+            lab = self.max_side.get()
+            return dict(shadow=self.shadow.get() / 100.0, trim=self.trim.get(),
+                        square=self.square.get(), max_side=0 if lab == "OFF" else int(lab))
+
         # ---------- remembered settings ----------
         def _apply_settings(self, d):
             self.bg_var.set(d["bg"])
@@ -150,6 +163,10 @@ if HAVE_TK:
             self.tol.set(d["tol"])
             self.snap.set(d["snap"])
             self.glow.set(d["glow"])
+            self.shadow.set(d["shadow"])
+            self.trim.set(d["trim"])
+            self.square.set(d["square"])
+            self.max_side.set("OFF" if d["max_side"] == 0 else str(d["max_side"]))
             self.tool.set(d["tool"])
             if d["last_dir"] and Path(d["last_dir"]).is_dir():
                 self.last_dir = d["last_dir"]
@@ -163,6 +180,9 @@ if HAVE_TK:
                 "clean": self.clean.get(), "soft": self.soft.get(),
                 "brush": self.brush.get(), "tol": self.tol.get(),
                 "snap": self.snap.get(), "glow": self.glow.get(),
+                "shadow": self.shadow.get(), "trim": self.trim.get(),
+                "square": self.square.get(),
+                "max_side": self._export_fx()["max_side"],
                 "tool": self.tool.get(), "last_dir": self.last_dir,
             }
 
@@ -248,6 +268,21 @@ if HAVE_TK:
             self._slider(side, "GROW/SHRINK", self.shift, -10, 10, 1)
             self._check(side, "SOFT EDGES: HAIR/FUR (ON SAVE)", self.soft, self._soft_changed,
                         enabled=soft_edges_available())
+
+            self._section(side, "OUTPUT")
+            self._slider(side, "DROP SHADOW", self.shadow, 0, 100, 5)
+            r = tk.Frame(side, bg=PANEL)
+            r.pack(fill="x", padx=10)
+            self._check(r, "TRIM", self.trim, None, side="left")
+            self._check(r, "SQUARE", self.square, None, side="left")
+            tk.Label(r, text="MAX", bg=PANEL, fg=FG, font=("Consolas", 9)
+                     ).pack(side="left", padx=(8, 2))
+            om = tk.OptionMenu(r, self.max_side, *self._SIZE_LABELS)
+            om.config(bg=EDGE, fg=FG, activebackground="#3a3e43", activeforeground=FG,
+                      highlightthickness=0, bd=0, relief="flat", font=("Consolas", 8),
+                      takefocus=0)
+            om["menu"].config(bg=EDGE, fg=FG, font=("Consolas", 8))
+            om.pack(side="left")
 
             self._section(side, "TOOLS")
             r = tk.Frame(side, bg=PANEL)
@@ -532,7 +567,7 @@ if HAVE_TK:
             cfg = dict(bg=self._bg_spec(), engine=self.engine_var.get(),
                        feather=self.feather.get(), shift=self.shift.get(),
                        model=self.model_var.get(), clean=self.clean.get(),
-                       soft=self.soft.get())
+                       soft=self.soft.get(), fx=self._export_fx())
 
             def prog(i, n, name):
                 self.q.put(lambda: self.set_status(f"BATCH {i}/{n}  {name}"))
@@ -992,7 +1027,8 @@ if HAVE_TK:
                     m = cv2.resize(self.mask[it:ib, il:ir], size,
                                    interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_LINEAR)
                     a = refine_alpha(m, self.feather.get() * s, int(round(self.shift.get() * s)))
-                    img = compose(self._small, a, self._bg_spec(), self.clean.get())
+                    img = compose(self._small, a, self._bg_spec(), self.clean.get(),
+                                  shadow=self.shadow.get() / 100.0)
                 if img.mode == "RGBA":
                     img = Image.alpha_composite(
                         self._checker(size).convert("RGBA"), img).convert("RGB")
@@ -1022,7 +1058,8 @@ if HAVE_TK:
             self.set_status("SAVING...")
             src, mask = self.src, self.mask.copy()
             opts = dict(feather=self.feather.get(), shift=self.shift.get(),
-                        clean=self.clean.get(), soft=self.soft.get())
+                        clean=self.clean.get(), soft=self.soft.get(),
+                        fx=self._export_fx())
 
             def work():
                 try:

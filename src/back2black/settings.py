@@ -17,8 +17,9 @@ import tempfile
 from pathlib import Path
 
 from .detect import AI_MODELS, ENGINES
+from .engine import MAX_SIDES
 
-BG_CHOICES = ("black", "white", "alpha", "color", "image")
+BG_CHOICES = ("black", "white", "transparent", "color", "image")
 TOOLS = ("keep", "erase", "wand", "box")
 _HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
 
@@ -37,6 +38,10 @@ DEFAULTS = {
     "snap": True,
     "glow": True,
     "tool": "keep",
+    "shadow": 0,
+    "trim": False,
+    "square": False,
+    "max_side": 0,
     "last_dir": "",
 }
 
@@ -90,6 +95,10 @@ _CHECKS = {
     "snap": _flag,
     "glow": _flag,
     "tool": _choice(TOOLS),
+    "shadow": lambda v: _num(v, 0, 100, int),
+    "trim": _flag,
+    "square": _flag,
+    "max_side": _choice(MAX_SIDES),
     "last_dir": _text,
 }
 

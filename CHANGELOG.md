@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.4.0
+
+- **Drop shadow** (`--shadow 0-1`, GUI slider with live preview). Works on white, colour,
+  image and transparent backgrounds.
+- **Export finishing**: `--trim` (crop to the subject plus padding), `--square`, and
+  `--max-size PX`, also in the GUI Output section and in batch runs. Added canvas is filled
+  with the background colour (transparent for cut-outs).
+- The new options are remembered between sessions.
+- **Fixed:** a transparent background choice was not remembered between sessions (it came
+  back as black).
+
 ## 1.3.0
 
 - **Standalone apps**: `packaging/build.py` builds a Python-free app with PyInstaller

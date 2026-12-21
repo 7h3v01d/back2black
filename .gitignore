@@ -1,5 +1,4 @@
 # Python
-.github/
 __pycache__/
 *.py[cod]
 *.egg-info/
@@ -20,6 +19,8 @@ htmlcov/
 .idea/
 .DS_Store
 Thumbs.db
+
+.github/
 
 # back2Black output and model downloads
 back2black_out/
