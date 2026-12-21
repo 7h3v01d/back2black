@@ -4,6 +4,9 @@ import sys
 from pathlib import Path
 
 from .engine import (
+    AI_MODELS,
+    DEFAULT_MODEL,
+    ENGINES,
     bg_tag,
     load_image,
     process,
@@ -26,7 +29,13 @@ def main(argv=None):
     ap.add_argument("--bg", type=_bg_arg, default="black",
                     help="black | white | transparent | #hex colour (e.g. #ff7a00) "
                          "| path to an image")
-    ap.add_argument("--engine", choices=["auto", "ai"], default="auto")
+    ap.add_argument("--engine", choices=ENGINES, default="auto",
+                    help="auto = AI when installed, else classic (default); "
+                         "ai = rembg neural model; classic = OpenCV GrabCut")
+    ap.add_argument("--model", default=DEFAULT_MODEL,
+                    help="AI model: " + ", ".join(AI_MODELS) + " (default %(default)s)")
+    ap.add_argument("--no-clean", action="store_true",
+                    help="keep the original edge colours (skip edge-halo removal)")
     ap.add_argument("--feather", type=float, default=1.2)
     ap.add_argument("--shift", type=int, default=0, help="grow(+)/shrink(-) edge in px")
     ap.add_argument("-o", "--output", help="output file (or output folder in batch mode)")
@@ -37,19 +46,25 @@ def main(argv=None):
         run_gui()
         return 0
     if a.engine == "ai" and not rembg_available():
-        print("note: rembg not installed, falling back to the auto engine", file=sys.stderr)
+        print('note: rembg not installed (pip install "back2black[ai]"); using the classic '
+              "engine", file=sys.stderr)
+    elif a.engine == "auto" and not rembg_available():
+        print('tip: install the AI engine for much better results: pip install "back2black[ai]"',
+              file=sys.stderr)
 
     src = Path(a.path)
     if src.is_dir():
         done, fails, outdir = process_folder(
             src, a.output, a.bg, a.engine, a.feather, a.shift,
-            progress=lambda i, n, name: print(f"[{i}/{n}] {name}"))
+            progress=lambda i, n, name: print(f"[{i}/{n}] {name}"),
+            model=a.model, clean=not a.no_clean)
         print(f"{done} saved to {outdir}")
         for n, e in fails:
             print(f"FAILED {n}: {e}", file=sys.stderr)
         return 1 if fails else 0
 
-    out = process(load_image(src), a.bg, a.engine, a.feather, a.shift)
+    out = process(load_image(src), a.bg, a.engine, a.feather, a.shift,
+                  model=a.model, clean=not a.no_clean)
     dst = Path(a.output) if a.output else src.with_name(f"{src.stem}_{bg_tag(a.bg)}.png")
     out.save(dst, "PNG")
     print(f"saved {dst}")

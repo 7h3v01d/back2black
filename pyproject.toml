@@ -27,6 +27,7 @@ dependencies = [
 [project.optional-dependencies]
 ai = ["rembg[cpu]>=2.0"]
 dnd = ["tkinterdnd2>=0.3"]
+all = ["rembg[cpu]>=2.0", "tkinterdnd2>=0.3"]
 dev = ["pytest>=7", "ruff>=0.4"]
 
 [project.scripts]

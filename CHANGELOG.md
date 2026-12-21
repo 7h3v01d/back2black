@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.1.0
+
+Better detection, and tools to guide it.
+
+- **AI engine is now the default when installed** (`--engine auto`). Choose the model with
+  `--model` (`u2net`, `isnet-general-use`, `u2netp`, `silueta`). Falls back to the classic
+  engine if the model cannot be loaded.
+- **Much better classic engine.** It now tries three strategies (border colour, frame
+  rectangle, saliency) and keeps the cut-out whose outline best follows real edges. On real
+  photos with busy backgrounds the old method found 0% of the subject.
+- **Magic wand tool.** Click to add a region, right-click to remove it. The region stops at
+  detected edges and is previewed under the cursor with a glowing outline.
+- **Edge glow.** A cyan "flashlight" lights up the detected edges around the cursor so you
+  can see exactly where the wand and snapping brush will stop (`E` toggles it).
+- **Box tool.** Drag a rectangle around the subject and GrabCut isolates it.
+- **Refine.** Everything you mark with KEEP / ERASE / WAND becomes a firm hint, and REFINE
+  re-runs detection around them. Recovers even from a completely wrong starting mask.
+- **Edge halo removal** (on by default, `--no-clean` to disable): replaces edge pixels that
+  still carry the old background colour with nearby subject colours.
+- Edges of classic cut-outs are snapped to real image edges with a guided filter.
+- Snapping and the glow use a scale-aware edge map, so 12 MP photos look as clean as small ones.
+- Compact sidebar; keyboard shortcuts `K X W B` select tools.
+- Fixed: a failed detection never showed its error and left the app stuck on "detecting".
+- Keyboard shortcuts no longer fire while typing in file dialogs.
+
 ## 1.0.0
 
 First public release.

@@ -7,15 +7,30 @@ Includes a dark industrial desktop app with a smart touch-up brush, and a comman
 
 ## Features
 
-- **Subject detection** with OpenCV GrabCut (no model download), or the optional **rembg / U2-Net** AI engine for hair, fur and busy scenes.
+- **Subject detection**
+  - **AI engine** (rembg / U2-Net family): the best results, and used automatically when installed.
+  - **Classic engine** (OpenCV GrabCut): no download. It tries several strategies and keeps the one whose outline follows real edges.
 - **Backgrounds:** black, white, transparent PNG, any `#hex` colour, or a picture (cover-fitted and centre-cropped).
-- **Edge controls:** feather and grow/shrink, with a live preview.
-- **Touch-up brush:** keep or erase pixels at full resolution, 15-step undo.
-- **Edge-snapping brush:** paints only the colour region under the cursor and stops at image edges, so sloppy strokes don't spill over a boundary.
-- **Zoom and pan** for pixel-level work, hold-to-compare with the original.
-- **Batch mode:** process a whole folder from the GUI or the command line.
+- **Clean edges:** edge-halo removal (no fringe of the old background), feather, grow/shrink.
+- **Tools to guide detection when it picks the wrong thing**
+  - **Magic wand:** click a region to add it, right-click to remove it. It stops at image edges.
+  - **Edge glow:** detected edges light up around the cursor, so you can see where the wand and brush will stop.
+  - **Box:** drag a rectangle around the subject.
+  - **Keep / Erase brush**, optionally snapping to edges.
+  - **Refine:** re-runs detection around everything you marked, even from a completely wrong start.
+- **Zoom and pan**, hold-to-compare with the original, 10-step undo.
+- **Batch mode** for whole folders, from the GUI or the command line.
 - **Drag and drop** files or folders onto the window (optional dependency).
 - Phone photos come out upright (EXIF orientation is honoured).
+
+### Engines compared
+
+Original, classic engine, AI engine (sample photos from scikit-image's data set):
+
+![Original, classic and AI cut-outs](docs/engines.png)
+
+The classic engine is a capable fallback for clear subjects (the cup) but struggles with busy scenes (the cat, the astronaut's helmet).
+Install the AI extra for reliable results, or use the wand, box and refine tools to steer the classic engine.
 
 ## Install
 
@@ -24,14 +39,15 @@ Requires Python 3.9+ with Tkinter (included with the python.org installers for W
 ```bash
 git clone <your repository url>
 cd back2Black
-pip install .
+pip install ".[all]"        # recommended: AI engine + drag and drop
 ```
 
-Optional extras:
+Or choose the pieces you want:
 
 ```bash
-pip install ".[ai]"    # rembg AI engine (downloads a ~170 MB model on first use)
-pip install ".[dnd]"   # drag and drop onto the window
+pip install .               # classic engine only
+pip install ".[ai]"         # + rembg AI engine (downloads a ~170 MB model on first use)
+pip install ".[dnd]"        # + drag and drop onto the window
 ```
 
 On Debian/Ubuntu, Tkinter is a separate package: `sudo apt install python3-tk`.
@@ -52,41 +68,57 @@ back2black photo.jpg --bg transparent -o cutout.png
 back2black photo.jpg --bg "#ff7a00"                  # solid colour
 back2black photo.jpg --bg sky.jpg                    # picture background
 back2black ./photos --bg black                       # whole folder -> ./photos/back2black_out/
-back2black photo.jpg --engine ai --feather 2 --shift -1
+back2black photo.jpg --engine ai --model isnet-general-use --feather 2
 ```
 
 | Option | Meaning |
 |---|---|
 | `--bg` | `black`, `white`, `transparent`, a `#hex` colour, or a path to an image (default `black`) |
-| `--engine` | `auto` (GrabCut, default) or `ai` (needs the `ai` extra) |
+| `--engine` | `auto` (AI if installed, otherwise classic; default), `ai`, or `classic` |
+| `--model` | AI model: `u2net` (default), `isnet-general-use`, `u2netp` (small, fast), `silueta` |
 | `--feather` | Edge softness in pixels (default `1.2`) |
 | `--shift` | Grow (`+`) or shrink (`-`) the cut-out edge in pixels |
+| `--no-clean` | Skip edge-halo removal |
 | `-o, --output` | Output file, or output folder when the input is a folder |
 
 Passing a folder processes every `png / jpg / jpeg / webp / bmp / tif / tiff` in it (not recursive).
 
 ## GUI controls
 
+![back2Black GUI with the wand and edge glow](docs/screenshot.png)
+
+*The wand previews the region it would select (green outline) while the cyan glow shows the detected edges around the cursor.*
+
 | Action | Control |
 |---|---|
-| Keep pixels / erase pixels | Left mouse / right mouse |
+| Add to subject / remove from subject | Left mouse / right mouse |
+| Tools: keep, erase, wand, box | `K`, `X`, `W`, `B` (or the Tools radio buttons) |
+| Toggle edge snapping / edge glow | `S` / `E` |
 | Zoom | Mouse wheel (zooms at the cursor) |
 | Pan | Shift + left-drag, or middle mouse |
 | Fit / 100% | `0` / `1` |
 | Compare with original | Hold `Space` |
-| Toggle edge snapping | `S` |
 | Undo | `Ctrl+Z` |
 
-**Snap tolerance** controls how different a colour can be and still count as the same region.
+**A typical workflow when detection picks the wrong thing**
+
+1. Try the other engine or model, or press **Re-detect**.
+2. Hover with the **wand**: the glowing edges and the green region preview show what a click would select. Click regions that belong to the subject; right-click regions that don't. Adjust **Tolerance** if the region is too small or leaks.
+3. Or drag a **box** around the subject and let GrabCut find its outline.
+4. Mark a few more areas with **keep** / **erase** and press **Refine**. Everything you marked is treated as certain, and the rest is re-computed around it.
+5. Finish edges with the snapping brush, then **Save PNG**.
+
+**Tolerance** controls how different a colour can be and still count as the same region, for both the wand and the snapping brush.
 Raise it for shaded or textured areas, lower it when subject and background are close in colour.
 Soft shadows, hair and fur have no crisp edge to snap to; switch snapping off (`S`) or use the AI engine for those.
 
 ## How it works
 
-1. **Detect:** GrabCut is seeded from the colour of the image border, with an automatic fallback to colour distance if it fails. Specks are removed, pin-holes are filled and real holes (handles, gaps) are kept. Or the AI engine produces the mask.
+1. **Detect:** the AI engine produces the mask, or the classic engine runs GrabCut three ways (assuming the border colour is background, assuming the subject sits inside the frame, or seeding from what stands out in colour near the centre). It keeps the candidate whose outline best follows real image edges, then snaps that outline to the photo with a guided filter.
 2. **Refine:** the mask edge is grown or shrunk, then feathered into an alpha channel.
-3. **Compose:** the subject is pasted over the chosen background, or the alpha channel is saved as a transparent PNG.
-4. **Snap brush:** the image is converted to Lab colour and an edge map is built once. Each dab floods the pixels inside the brush circle that match the locked colour and are connected to the cursor without crossing an edge.
+3. **Compose:** edge pixels that still carry the old background colour are replaced with nearby subject colours (no halo), then the subject is pasted over the chosen background or saved as a transparent PNG.
+4. **Wand and snap brush:** the image is converted to Lab colour and a scale-aware edge map is built once. The wand floods every pixel of similar colour connected to the click without crossing an edge; each brush dab does the same inside the brush circle.
+5. **Refine button:** the pixels you marked become hard constraints for another GrabCut pass, started both from the current mask and from your marks alone, keeping whichever gives the better outline.
 
 ## Use as a library
 
@@ -94,7 +126,7 @@ Soft shadows, hair and fur have no crisp edge to snap to; switch snapping off (`
 from back2black.engine import load_image, process
 
 img = load_image("photo.jpg")
-process(img, bg="transparent", feather=1.5).save("cutout.png")
+process(img, bg="transparent", engine="auto", feather=1.5).save("cutout.png")
 ```
 
 ## Development
@@ -108,8 +140,10 @@ xvfb-run -a pytest          # Linux without a display
 
 ```
 src/back2black/
-  engine.py   detection, refinement, backgrounds, batch (no GUI imports)
-  snap.py     edge-snapping brush helpers
+  detect.py   AI + classic detection, hint-guided refinement
+  matting.py  edge snapping (guided filter) and halo removal
+  engine.py   alpha, backgrounds, batch processing (no GUI imports)
+  snap.py     wand, snapping brush, glow overlays
   gui.py      Tkinter application
   cli.py      command line interface
 tests/        pytest suite

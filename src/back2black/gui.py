@@ -9,6 +9,12 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from .detect import (
+    AI_MODELS,
+    DEFAULT_MODEL,
+    refine_with_hints,
+    resolved_engine,
+)
 from .engine import (
     IMG_EXT,
     bg_tag,
@@ -21,7 +27,15 @@ from .engine import (
     refine_alpha,
     rembg_available,
 )
-from .snap import prepare_snap, sample_ref, snap_region
+from .snap import (
+    edge_glow_overlay,
+    prepare_snap,
+    region_overlay,
+    sample_ref,
+    scaled_edges,
+    snap_region,
+    wand_region,
+)
 
 try:
     import tkinter as tk
@@ -50,7 +64,7 @@ if HAVE_TK:
             super().__init__()
             self.title("back2Black")
             self.geometry("1180x800")
-            self.minsize(940, 780)
+            self.minsize(940, 760)
             self.configure(bg=BG)
 
             self.src = None          # PIL source image (RGB, full-res)
@@ -77,7 +91,17 @@ if HAVE_TK:
             self._rel_job = None
 
             self.bg_var = tk.StringVar(value="black")
-            self.engine_var = tk.StringVar(value="ai" if rembg_available() else "auto")
+            self.engine_var = tk.StringVar(value="auto")
+            self.model_var = tk.StringVar(value=DEFAULT_MODEL)
+            self.clean = tk.BooleanVar(value=True)     # remove old-background halo
+            self.glow = tk.BooleanVar(value=True)      # glowing edge flashlight
+            self.hints = None                          # 1 = marked subject, 2 = marked background
+            self._box = None                           # rubber-band rectangle (image coords)
+            self._hover = None
+            self._ovl_job = None
+            self._ovl_refs = []
+            self._vis_box = None
+            self._wand_cache = None
             self.feather = tk.DoubleVar(value=1.2)
             self.shift = tk.IntVar(value=0)
             self.tool = tk.StringVar(value="keep")
@@ -100,10 +124,10 @@ if HAVE_TK:
             side.pack_propagate(False)
 
             tk.Label(side, text="BACK2BLACK", bg=PANEL, fg=ACCENT,
-                     font=("Consolas", 20, "bold")).pack(anchor="w", padx=16, pady=(14, 0))
+                     font=("Consolas", 20, "bold")).pack(anchor="w", padx=16, pady=(12, 0))
             tk.Label(side, text="EDGE-AWARE BACKGROUND SWAP", bg=PANEL, fg=DIM,
                      font=("Consolas", 8)).pack(anchor="w", padx=16)
-            tk.Frame(side, bg=ACCENT, height=2).pack(fill="x", padx=16, pady=(8, 8))
+            tk.Frame(side, bg=ACCENT, height=2).pack(fill="x", padx=16, pady=(6, 6))
 
             row = tk.Frame(side, bg=PANEL)
             row.pack(fill="x", padx=16)
@@ -126,51 +150,71 @@ if HAVE_TK:
             tk.Button(r2, text="...", bg=EDGE, fg=FG, relief="flat", bd=0, width=3,
                       cursor="hand2", takefocus=0, command=self.pick_bg_image
                       ).pack(side="left")
+            self._check(side, "REMOVE EDGE HALO", self.clean, self._render)
 
             self._section(side, "ENGINE")
-            self._radio(side, "AUTO  (OpenCV GrabCut)", self.engine_var, "auto", self._redetect)
-            ai_txt = "AI    (rembg U2-Net)" if rembg_available() else "AI    (pip install rembg)"
-            self._radio(side, ai_txt, self.engine_var, "ai", self._redetect,
-                        enabled=rembg_available())
-
-            self._section(side, "EDGE")
-            self._slider(side, "FEATHER px", self.feather, 0, 8, 0.1)
-            self._slider(side, "GROW / SHRINK px", self.shift, -10, 10, 1)
-
-            self._section(side, "TOUCH-UP BRUSH")
+            have_ai = rembg_available()
             r = tk.Frame(side, bg=PANEL)
             r.pack(fill="x", padx=10)
-            self._radio(r, "KEEP", self.tool, "keep", None, side="left")
-            self._radio(r, "ERASE", self.tool, "erase", None, side="left")
-            self._slider(side, "BRUSH SIZE px", self.brush, 4, 80, 1, live=False)
-            tk.Checkbutton(side, text="SNAP TO EDGES  [S]", variable=self.snap,
-                           bg=PANEL, fg=FG, selectcolor=BG, activebackground=PANEL,
-                           activeforeground=ACCENT, font=MONO, anchor="w", bd=0,
-                           highlightthickness=0, takefocus=0).pack(fill="x", padx=14)
-            self._slider(side, "SNAP TOLERANCE", self.tol, 4, 60, 1, live=False)
-            r = tk.Frame(side, bg=PANEL)
-            r.pack(fill="x", padx=16)
-            self._btn(r, "UNDO", self.undo_last, small=True, side="left", pad=(0, 3))
-            self._btn(r, "RE-DETECT", self._redetect, small=True, side="left", pad=(3, 0))
+            self._radio(r, "AUTO", self.engine_var, "auto", self._redetect, side="left")
+            self._radio(r, "AI", self.engine_var, "ai", self._redetect, enabled=have_ai,
+                        side="left")
+            self._radio(r, "CLASSIC", self.engine_var, "classic", self._redetect, side="left")
+            if have_ai:
+                r = tk.Frame(side, bg=PANEL)
+                r.pack(fill="x", padx=16, pady=(2, 0))
+                tk.Label(r, text="MODEL", bg=PANEL, fg=FG, font=("Consolas", 9), width=12,
+                         anchor="w").pack(side="left")
+                om = tk.OptionMenu(r, self.model_var, *AI_MODELS,
+                                   command=lambda _v: self._redetect())
+                om.config(bg=EDGE, fg=FG, activebackground="#3a3e43", activeforeground=FG,
+                          highlightthickness=0, bd=0, relief="flat", font=("Consolas", 9),
+                          takefocus=0)
+                om["menu"].config(bg=EDGE, fg=FG, font=("Consolas", 9))
+                om.pack(side="left", fill="x", expand=True)
+            else:
+                tk.Label(side, text='AI: pip install "back2black[ai]"', bg=PANEL, fg=DIM,
+                         font=("Consolas", 8)).pack(anchor="w", padx=16)
 
-            cmp_btn = self._btn(side, "HOLD: ORIGINAL  [SPACE]", None, small=True)
+            self._section(side, "EDGE")
+            self._slider(side, "FEATHER", self.feather, 0, 8, 0.1)
+            self._slider(side, "GROW/SHRINK", self.shift, -10, 10, 1)
+
+            self._section(side, "TOOLS")
+            r = tk.Frame(side, bg=PANEL)
+            r.pack(fill="x", padx=10)
+            for val, label in (("keep", "KEEP"), ("erase", "ERASE"), ("wand", "WAND"),
+                               ("box", "BOX")):
+                self._radio(r, label, self.tool, val, self._tool_changed, side="left")
+            self._slider(side, "BRUSH SIZE", self.brush, 4, 80, 1, live=False)
+            self._slider(side, "TOLERANCE", self.tol, 4, 60, 1, live=False)
+            r = tk.Frame(side, bg=PANEL)
+            r.pack(fill="x", padx=10)
+            self._check(r, "SNAP [S]", self.snap, self._glow_changed, side="left")
+            self._check(r, "EDGE GLOW [E]", self.glow, self._glow_changed, side="left")
+            r = tk.Frame(side, bg=PANEL)
+            r.pack(fill="x", padx=16, pady=(4, 0))
+            self._btn(r, "UNDO", self.undo_last, small=True, side="left", pad=(0, 2))
+            self._btn(r, "REFINE", self.refine, small=True, side="left", pad=(2, 2))
+            self._btn(r, "RE-DETECT", self._redetect, small=True, side="left", pad=(2, 0))
+            r = tk.Frame(side, bg=PANEL)
+            r.pack(fill="x", padx=16, pady=(4, 0))
+            cmp_btn = self._btn(r, "ORIGINAL", None, small=True, side="left", pad=(0, 2))
             cmp_btn.bind("<ButtonPress-1>", lambda e: self._set_orig(True))
             cmp_btn.bind("<ButtonRelease-1>", lambda e: self._set_orig(False))
-            r = tk.Frame(side, bg=PANEL)
-            r.pack(fill="x", padx=16)
-            self._btn(r, "FIT [0]", self.fit_view, small=True, side="left", pad=(0, 3))
-            self._btn(r, "100% [1]", self.zoom100, small=True, side="left", pad=(3, 0))
+            self._btn(r, "FIT", self.fit_view, small=True, side="left", pad=(2, 2))
+            self._btn(r, "100%", self.zoom100, small=True, side="left", pad=(2, 0))
 
             tk.Frame(side, bg=PANEL).pack(fill="y", expand=True)
             self._btn(side, "[ SAVE PNG ]", self.save, accent=True)
             self.status = tk.Label(side, text="READY", bg=PANEL, fg=DIM, font=MONO,
                                    anchor="w", wraplength=250, justify="left")
-            self.status.pack(fill="x", padx=16, pady=(8, 12))
+            self.status.pack(fill="x", padx=16, pady=(6, 10))
 
             right = tk.Frame(self, bg=BG)
             right.pack(side="left", fill="both", expand=True)
-            hint = ("LMB KEEP | RMB ERASE | WHEEL ZOOM | SHIFT-DRAG PAN | "
-                    "SPACE ORIGINAL | S SNAP | CTRL+Z UNDO")
+            hint = ("LMB ADD | RMB REMOVE | WHEEL ZOOM | SHIFT-DRAG PAN | SPACE ORIGINAL | "
+                    "K X W B TOOLS | S SNAP | E GLOW | CTRL+Z UNDO")
             tk.Label(right, text=hint, bg=BG, fg=DIM, font=("Consolas", 9)
                      ).pack(side="bottom", fill="x", pady=(0, 6))
             self.canvas = tk.Canvas(right, bg=BG, highlightthickness=0, cursor="none")
@@ -178,7 +222,7 @@ if HAVE_TK:
 
         def _section(self, parent, text):
             tk.Label(parent, text=text, bg=PANEL, fg=DIM, font=("Consolas", 9, "bold")
-                     ).pack(anchor="w", padx=16, pady=(12, 2))
+                     ).pack(anchor="w", padx=16, pady=(8, 1))
 
         def _btn(self, parent, text, cmd, accent=False, small=False, side=None, pad=(0, 0)):
             b = tk.Button(parent, text=text, command=cmd, relief="flat", bd=0,
@@ -186,7 +230,7 @@ if HAVE_TK:
                           activebackground="#ffa040" if accent else "#3a3e43",
                           activeforeground="#000" if accent else FG,
                           font=("Consolas", 9 if small else 11, "bold"),
-                          cursor="hand2", pady=5 if small else 8, takefocus=0)
+                          cursor="hand2", pady=4 if small else 7, takefocus=0)
             if side:
                 b.pack(side=side, fill="x", expand=True, padx=pad)
             else:
@@ -200,20 +244,30 @@ if HAVE_TK:
                                font=MONO, anchor="w", bd=0, highlightthickness=0,
                                takefocus=0, state="normal" if enabled else "disabled")
             if side:
-                w.pack(side=side, padx=4)
+                w.pack(side=side, padx=3)
+            else:
+                w.pack(fill="x", padx=14)
+
+        def _check(self, parent, text, var, cmd, side=None):
+            w = tk.Checkbutton(parent, text=text, variable=var, command=cmd, bg=PANEL, fg=FG,
+                               selectcolor=BG, activebackground=PANEL, activeforeground=ACCENT,
+                               font=MONO, anchor="w", bd=0, highlightthickness=0, takefocus=0)
+            if side:
+                w.pack(side=side, padx=3)
             else:
                 w.pack(fill="x", padx=14)
 
         def _slider(self, parent, text, var, lo, hi, res, live=True):
-            tk.Label(parent, text=text, bg=PANEL, fg=FG, font=("Consolas", 9)
-                     ).pack(anchor="w", padx=16)
-            tk.Scale(parent, variable=var, from_=lo, to=hi, resolution=res,
-                     orient="horizontal", bg=EDGE, fg=FG, troughcolor=BG,
-                     highlightthickness=0, bd=0, activebackground=ACCENT,
-                     font=("Consolas", 8), sliderrelief="flat", sliderlength=16,
-                     width=12, takefocus=0,
+            f = tk.Frame(parent, bg=PANEL)
+            f.pack(fill="x", padx=16)
+            tk.Label(f, text=text, bg=PANEL, fg=FG, font=("Consolas", 9), width=12,
+                     anchor="w").pack(side="left")
+            tk.Scale(f, variable=var, from_=lo, to=hi, resolution=res, orient="horizontal",
+                     bg=EDGE, fg=FG, troughcolor=BG, highlightthickness=0, bd=0,
+                     activebackground=ACCENT, font=("Consolas", 8), sliderrelief="flat",
+                     sliderlength=14, width=10, takefocus=0,
                      command=(lambda v: self._schedule_render()) if live else None
-                     ).pack(fill="x", padx=14)
+                     ).pack(side="left", fill="x", expand=True)
 
         def _bind_events(self):
             c = self.canvas
@@ -228,19 +282,24 @@ if HAVE_TK:
             c.bind("<MouseWheel>", self._wheel)
             c.bind("<Button-4>", self._wheel)
             c.bind("<Button-5>", self._wheel)
+            c.bind("<Enter>", lambda e: c.focus_set())
             if not mac:                    # middle button pans
                 c.bind("<ButtonPress-2>", self._pan_start)
                 c.bind("<B2-Motion>", self._pan_move)
                 c.bind("<ButtonRelease-2>", lambda e: self._paint_end())
-            c.bind("<Leave>", lambda e: c.delete("cur"))
-            self.bind_all("<KeyPress-space>", self._space_down)
-            self.bind_all("<KeyRelease-space>", self._space_up)
-            self.bind_all("<Key-0>", lambda e: self.fit_view())
-            self.bind_all("<Key-s>", lambda e: self._toggle_snap())
-            self.bind_all("<Key-1>", lambda e: self.zoom100())
+            c.bind("<Leave>", self._leave)
+            # keys go to this window only (not to file dialogs)
+            self.bind("<KeyPress-space>", self._space_down)
+            self.bind("<KeyRelease-space>", self._space_up)
+            self.bind("<Key-0>", lambda e: self.fit_view())
+            self.bind("<Key-1>", lambda e: self.zoom100())
+            self.bind("<Key-s>", lambda e: self._toggle_snap())
+            self.bind("<Key-e>", lambda e: self._toggle_glow())
+            for key, tool in (("k", "keep"), ("x", "erase"), ("w", "wand"), ("b", "box")):
+                self.bind(f"<Key-{key}>", lambda e, t=tool: self._set_tool(t))
             for seq in ("<Control-z>", "<Control-Z>", "<Command-z>"):
                 try:
-                    self.bind_all(seq, lambda e: self.undo_last())
+                    self.bind(seq, lambda e: self.undo_last())
                 except tk.TclError:
                     pass
             if HAVE_DND:
@@ -311,6 +370,8 @@ if HAVE_TK:
                 messagebox.showerror("back2Black", f"Cannot open image:\n{e}")
                 return
             self.src, self.path, self.mask = img, Path(p), None
+            self.hints = np.zeros((img.height, img.width), np.uint8)
+            self._wand_cache = None
             self.fit = True
             self._snap_key = None
             self._snap_lab = self._snap_edges = None
@@ -335,21 +396,25 @@ if HAVE_TK:
                 self._push_undo()
             self.busy = True
             self.set_status("DETECTING EDGES...")
-            src, engine = self.src, self.engine_var.get()
+            src, engine, model = self.src, self.engine_var.get(), self.model_var.get()
+            label = resolved_engine(engine)
 
             def work():
                 try:
-                    m = detect_mask(src, engine)
-                    self.q.put(lambda: self._done_detect(m))
+                    m = detect_mask(src, engine, model)
+                    self.q.put(lambda: self._done_detect(m, label=label))
                 except Exception as exc:
                     self.q.put(lambda err=exc: self._fail(err))
 
             threading.Thread(target=work, daemon=True).start()
 
-        def _done_detect(self, m):
+        def _done_detect(self, m, reset_hints=True, label=""):
             self.busy = False
             self.mask = np.ascontiguousarray(m)
-            self.set_status(f"OK  {self.src.width}x{self.src.height}")
+            if reset_hints:
+                self.hints = np.zeros(self.mask.shape, np.uint8)
+            tag = f"  [{label}]" if label else ""
+            self.set_status(f"OK  {self.src.width}x{self.src.height}{tag}")
             self._render()
 
         def _fail(self, e):
@@ -371,7 +436,8 @@ if HAVE_TK:
                 return
             self.busy = True
             cfg = dict(bg=self._bg_spec(), engine=self.engine_var.get(),
-                       feather=self.feather.get(), shift=self.shift.get())
+                       feather=self.feather.get(), shift=self.shift.get(),
+                       model=self.model_var.get(), clean=self.clean.get())
 
             def prog(i, n, name):
                 self.q.put(lambda: self.set_status(f"BATCH {i}/{n}  {name}"))
@@ -391,16 +457,16 @@ if HAVE_TK:
 
             threading.Thread(target=work, daemon=True).start()
 
-        # ---------- brush ----------
+        # ---------- tools: brush, wand, box, refine ----------
         def _push_undo(self):
             if self.mask is None:
                 return
-            self.undo.append(self.mask.copy())
-            del self.undo[:-15]
+            self.undo.append((self.mask.copy(), self.hints.copy()))
+            del self.undo[:-10]
 
         def undo_last(self):
             if self.undo:
-                self.mask = self.undo.pop()
+                self.mask, self.hints = self.undo.pop()
                 self.set_status("UNDO")
                 self._render()
 
@@ -408,11 +474,41 @@ if HAVE_TK:
             x0, y0, s = self._view
             return (ev.x - x0) / s, (ev.y - y0) / s, s
 
+        def _set_tool(self, name):
+            self.tool.set(name)
+            self._tool_changed()
+
+        def _tool_changed(self):
+            self._snap_ref = None
+            self.set_status(f"TOOL {self.tool.get().upper()}")
+            self._schedule_overlay()
+
+        def _glow_changed(self):
+            self._schedule_overlay()
+
+        def _toggle_snap(self):
+            self.snap.set(not self.snap.get())
+            self.set_status("SNAP ON" if self.snap.get() else "SNAP OFF")
+            self._schedule_overlay()
+
+        def _toggle_glow(self):
+            self.glow.set(not self.glow.get())
+            self.set_status("EDGE GLOW ON" if self.glow.get() else "EDGE GLOW OFF")
+            self._schedule_overlay()
+
         def _paint_start(self, ev, right):
             if ev.state & 0x1 and not right:       # Shift + drag = pan
                 self._pan_start(ev)
                 return
-            if self.mask is None:
+            if self.mask is None or self.busy:
+                return
+            tool = self.tool.get()
+            if tool == "wand":
+                self._wand_click(ev, right)
+                return
+            if tool == "box":
+                if not right:
+                    self._box_start(ev)
                 return
             self._push_undo()
             self._last = None
@@ -423,7 +519,10 @@ if HAVE_TK:
             if self._pan:
                 self._pan_move(ev)
                 return
-            if self.mask is not None:
+            if self._box:
+                self._box_move(ev)
+            elif (self.mask is not None and not self.busy
+                  and self.tool.get() in ("keep", "erase")):
                 self._paint(ev, right)
             self._cursor(ev)
 
@@ -431,25 +530,27 @@ if HAVE_TK:
             self._last = None
             self._snap_ref = None
             self._pan = None
+            if self._box:
+                self._box_finish()
 
         def _paint(self, ev, right):
             ix, iy, s = self._to_img(ev)
             erase = (self.tool.get() == "erase") != right
             val = 0 if erase else 255
+            hv = 2 if erase else 1
             r = max(1, int(self.brush.get() / s))
             pt = (int(ix), int(iy))
             if self.snap.get():
-                self._paint_snap(pt, r, val)
+                self._paint_snap(pt, r, val, hv)
                 return
+            core = max(1, r // 3)                  # only the middle of a stroke is a firm hint
             if self._last is not None:
                 cv2.line(self.mask, self._last, pt, val, thickness=2 * r)
+                cv2.line(self.hints, self._last, pt, hv, thickness=2 * core)
             cv2.circle(self.mask, pt, r, val, -1)
+            cv2.circle(self.hints, pt, core, hv, -1)
             self._last = pt
             self._schedule_render()
-
-        def _toggle_snap(self):
-            self.snap.set(not self.snap.get())
-            self.set_status("SNAP ON" if self.snap.get() else "SNAP OFF")
 
         def _snap_data(self):
             if self._snap_key != id(self.src):
@@ -460,7 +561,7 @@ if HAVE_TK:
                 self.set_status("SNAP READY")
             return self._snap_lab, self._snap_edges
 
-        def _paint_snap(self, pt, r, val):
+        def _paint_snap(self, pt, r, val, hv):
             lab, edges = self._snap_data()
             if self._snap_ref is None:
                 self._snap_ref = sample_ref(lab, edges, pt[0], pt[1], r)
@@ -479,21 +580,192 @@ if HAVE_TK:
                 x0, y0, reg, mean = res
                 h, w = reg.shape
                 self.mask[y0:y0 + h, x0:x0 + w][reg] = val
+                self.hints[y0:y0 + h, x0:x0 + w][reg] = hv
                 self._snap_ref = 0.85 * self._snap_ref + 0.15 * mean
             self._last = pt
             self._schedule_render()
 
-        def _cursor(self, ev):
+        # -- magic wand --
+        def _wand_at(self, ix, iy):
+            lab, edges = self._snap_data()
+            key = (id(self.src), int(ix), int(iy), self.tol.get())
+            if self._wand_cache and self._wand_cache[0] == key:
+                return self._wand_cache[1]
+            reg = wand_region(lab, edges, int(ix), int(iy), self.tol.get())
+            self._wand_cache = (key, reg)
+            return reg
+
+        def _wand_click(self, ev, right):
+            ix, iy, _ = self._to_img(ev)
+            reg = self._wand_at(ix, iy)
+            if reg is None:
+                self.set_status("WAND: CLICK INSIDE THE IMAGE")
+                return
+            sel = reg > 0
+            self._push_undo()
+            self.mask[sel] = 0 if right else 255
+            self.hints[sel] = 2 if right else 1
+            self.set_status(f"WAND {'REMOVED' if right else 'ADDED'} {sel.mean() * 100:.1f}%")
+            self._wand_cache = None
+            self._schedule_render()
+
+        # -- box select --
+        def _box_start(self, ev):
+            ix, iy, _ = self._to_img(ev)
+            self._box = [ix, iy, ix, iy]
+
+        def _box_move(self, ev):
+            ix, iy, _ = self._to_img(ev)
+            self._box[2:] = [ix, iy]
+            x0, y0, s = self._view
+            self.canvas.delete("box")
+            self.canvas.create_rectangle(self._box[0] * s + x0, self._box[1] * s + y0,
+                                         self._box[2] * s + x0, self._box[3] * s + y0,
+                                         outline=ACCENT, width=2, dash=(6, 3), tags="box")
+
+        def _box_finish(self):
+            b, self._box = self._box, None
+            self.canvas.delete("box")
+            if b is None or self.src is None:
+                return
+            W, H = self.src.size
+            s = self._view[2]
+            x0, x1 = sorted((max(0, b[0]), min(W, b[2])))
+            y0, y1 = sorted((max(0, b[1]), min(H, b[3])))
+            if (x1 - x0) * s < 12 or (y1 - y0) * s < 12:
+                self.set_status("BOX TOO SMALL")
+                return
+            self._run_refine(rect=(int(x0), int(y0), int(x1), int(y1)), use_mask=False)
+
+        # -- GrabCut refinement from everything the user marked --
+        def refine(self):
+            if self.mask is None:
+                return
+            if not (self.hints > 0).any():
+                self.set_status("MARK AREAS FIRST: KEEP / ERASE / WAND")
+                return
+            self._run_refine()
+
+        def _run_refine(self, rect=None, use_mask=True):
+            if self.src is None or self.mask is None or self.busy:
+                return
+            self._push_undo()
+            self.busy = True
+            self.set_status("REFINING...")
+            src, hints = self.src, self.hints.copy()
+            mask = self.mask.copy() if use_mask else None
+
+            def work():
+                try:
+                    m = refine_with_hints(src, mask, hints, rect=rect)
+                    self.q.put(lambda: self._done_detect(m, reset_hints=False, label="refined"))
+                except Exception as exc:
+                    self.q.put(lambda err=exc: self._fail(err))
+
+            threading.Thread(target=work, daemon=True).start()
+
+        # -- cursor and glowing overlays --
+        def _leave(self, _e):
+            self._hover = None
             self.canvas.delete("cur")
+            self.canvas.delete("ovl")
+
+        def _cursor(self, ev):
+            self._hover = (ev.x, ev.y)
+            c = self.canvas
+            c.delete("cur")
             if self.src is None:
                 return
-            r = self.brush.get()
-            col = "#ff3b30" if self.tool.get() == "erase" else "#34c759"
-            self.canvas.create_oval(ev.x - r, ev.y - r, ev.x + r, ev.y + r,
-                                    outline=col, width=1, tags="cur",
-                                    dash=(4, 3) if self.snap.get() else ())
-            self.canvas.create_line(ev.x - 3, ev.y, ev.x + 3, ev.y, fill=col, tags="cur")
-            self.canvas.create_line(ev.x, ev.y - 3, ev.x, ev.y + 3, fill=col, tags="cur")
+            tool = self.tool.get()
+            if tool in ("keep", "erase"):
+                r = self.brush.get()
+                col = "#ff3b30" if tool == "erase" else "#34c759"
+                c.create_oval(ev.x - r, ev.y - r, ev.x + r, ev.y + r, outline=col, width=1,
+                              tags="cur", dash=(4, 3) if self.snap.get() else ())
+                c.create_line(ev.x - 3, ev.y, ev.x + 3, ev.y, fill=col, tags="cur")
+                c.create_line(ev.x, ev.y - 3, ev.x, ev.y + 3, fill=col, tags="cur")
+            else:
+                col = "#00e1ff" if tool == "wand" else ACCENT
+                c.create_line(ev.x - 10, ev.y, ev.x + 10, ev.y, fill=col, tags="cur")
+                c.create_line(ev.x, ev.y - 10, ev.x, ev.y + 10, fill=col, tags="cur")
+                c.create_oval(ev.x - 4, ev.y - 4, ev.x + 4, ev.y + 4, outline=col, tags="cur")
+            self._schedule_overlay()
+
+        def _schedule_overlay(self):
+            if self._ovl_job is None:
+                self._ovl_job = self.after(30, self._update_overlay)
+
+        def _put_overlay(self, rgba, px, py):
+            img = ImageTk.PhotoImage(Image.fromarray(rgba))
+            self._ovl_refs.append(img)
+            self.canvas.create_image(px, py, image=img, anchor="nw", tags="ovl")
+
+        def _show_region(self, patch, rx, ry, color):
+            """Draw a glowing region preview; `patch` sits at image pixel (rx, ry)."""
+            if self._vis_box is None:
+                return
+            x0, y0, s = self._view
+            il, it, ir, ib = self._vis_box
+            h, w = patch.shape
+            ax0, ay0 = max(rx, il), max(ry, it)
+            ax1, ay1 = min(rx + w, ir), min(ry + h, ib)
+            if ax1 <= ax0 or ay1 <= ay0:
+                return
+            sub = patch[ay0 - ry:ay1 - ry, ax0 - rx:ax1 - rx]
+            size = (max(1, round((ax1 - ax0) * s)), max(1, round((ay1 - ay0) * s)))
+            disp = cv2.resize(sub, size, interpolation=cv2.INTER_NEAREST)
+            self._put_overlay(region_overlay(disp, color), round(ax0 * s + x0),
+                              round(ay0 * s + y0))
+
+        def _update_overlay(self):
+            self._ovl_job = None
+            c = self.canvas
+            c.delete("ovl")
+            self._ovl_refs = []
+            if (self.src is None or self.mask is None or self._hover is None or self.busy
+                    or self.show_orig or self._pan or self._box):
+                return
+            hx, hy = self._hover
+            x0, y0, s = self._view
+            ix, iy = (hx - x0) / s, (hy - y0) / s
+            W, H = self.src.size
+            if not (0 <= ix < W and 0 <= iy < H):
+                return
+            tool = self.tool.get()
+            lab, edges = self._snap_data()
+
+            # what the next click / stroke would select
+            if tool == "wand":
+                reg = self._wand_at(ix, iy)
+                if reg is not None:
+                    bx, by, bw, bh = cv2.boundingRect(reg)
+                    if bw and bh:
+                        self._show_region(reg[by:by + bh, bx:bx + bw], bx, by, (140, 255, 90))
+            elif tool in ("keep", "erase") and self.snap.get():
+                r = max(1, int(self.brush.get() / s))
+                ref = self._snap_ref
+                if ref is None:
+                    ref = sample_ref(lab, edges, int(ix), int(iy), r)
+                res = None if ref is None else snap_region(
+                    lab, edges, int(ix), int(iy), r, ref, self.tol.get())
+                if res is not None:
+                    rx, ry, reg, _ = res
+                    col = (255, 59, 48) if tool == "erase" else (52, 199, 89)
+                    self._show_region(reg.astype(np.uint8) * 255, rx, ry, col)
+
+            # glowing flashlight over the detected edges
+            if self.glow.get():
+                radius = max(70, int(self.brush.get() * 3))
+                bx0, by0 = max(0, math.floor((hx - radius - x0) / s)), max(
+                    0, math.floor((hy - radius - y0) / s))
+                bx1, by1 = min(W, math.ceil((hx + radius - x0) / s)), min(
+                    H, math.ceil((hy + radius - y0) / s))
+                if bx1 > bx0 and by1 > by0:
+                    size = (max(1, round((bx1 - bx0) * s)), max(1, round((by1 - by0) * s)))
+                    ed = scaled_edges(edges, (bx0, by0, bx1, by1), size, s)
+                    px, py = round(bx0 * s + x0), round(by0 * s + y0)
+                    self._put_overlay(edge_glow_overlay(ed, hx - px, hy - py, radius), px, py)
+            c.tag_raise("cur")
 
         # ---------- compare ----------
         def _set_orig(self, on):
@@ -590,6 +862,7 @@ if HAVE_TK:
             self._render_pending = False
             c = self.canvas
             c.delete("img")
+            c.delete("ovl")
             cw, ch = self._canvas_size()
             if self.src is None:
                 c.create_text(cw // 2, ch // 2, tags="img", fill=DIM, justify="center",
@@ -610,6 +883,7 @@ if HAVE_TK:
 
             il, it = max(0, math.floor(left)), max(0, math.floor(top))
             ir, ib = min(W, math.ceil(left + cw / s)), min(H, math.ceil(top + ch / s))
+            self._vis_box = (il, it, ir, ib)
             if ir > il and ib > it:
                 box = (il, it, ir, ib)
                 size = (max(1, round((ir - il) * s)), max(1, round((ib - it) * s)))
@@ -623,7 +897,7 @@ if HAVE_TK:
                     m = cv2.resize(self.mask[it:ib, il:ir], size,
                                    interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_LINEAR)
                     a = refine_alpha(m, self.feather.get() * s, int(round(self.shift.get() * s)))
-                    img = compose(self._small, a, self._bg_spec())
+                    img = compose(self._small, a, self._bg_spec(), self.clean.get())
                 if img.mode == "RGBA":
                     img = Image.alpha_composite(
                         self._checker(size).convert("RGBA"), img).convert("RGB")
@@ -633,6 +907,7 @@ if HAVE_TK:
             c.create_text(10, 8, anchor="nw", text=f"{s * 100:.0f}%", fill=DIM,
                           font=("Consolas", 9), tags="img")
             c.tag_lower("img")
+            self._schedule_overlay()
 
         # ---------- save ----------
         def save(self):
@@ -644,8 +919,8 @@ if HAVE_TK:
                 defaultextension=".png", initialdir=str(self.path.parent),
                 initialfile=f"{self.path.stem}_{bg_tag(bg)}.png", filetypes=[("PNG", "*.png")])
             if p:
-                out = process(self.src, bg, mask=self.mask,
-                              feather=self.feather.get(), shift=self.shift.get())
+                out = process(self.src, bg, mask=self.mask, feather=self.feather.get(),
+                              shift=self.shift.get(), clean=self.clean.get())
                 out.save(p, "PNG")
                 self.set_status(f"SAVED {Path(p).name}")
 

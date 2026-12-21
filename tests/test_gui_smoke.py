@@ -1,4 +1,5 @@
 """GUI smoke tests. Skipped automatically when there is no display / tkinter."""
+import gc
 import time
 
 import numpy as np
@@ -20,8 +21,10 @@ def app():
     except tkinter.TclError:
         pytest.skip("no display available")
     a.geometry("1100x800+0+0")
+    a.engine_var.set("classic")          # deterministic, no model download
     yield a
     a.destroy()
+    gc.collect()                         # drop Tk images on the main thread
 
 
 def pump(app, seconds):
@@ -106,3 +109,70 @@ def test_detection_failure_is_reported(app, scene_path, monkeypatch):
     assert errors and "boom" in errors[0][1]
     assert app.busy is False
     assert isinstance(app.mask, (type(None), np.ndarray))
+
+
+def wait_idle(app, timeout=20):
+    t = time.time()
+    while app.busy and time.time() - t < timeout:
+        pump(app, 0.05)
+    assert not app.busy
+    pump(app, 0.1)
+
+
+def test_wand_add_remove_and_undo(app, scene_path):
+    app.load_path(str(scene_path))
+    wait_for_mask(app)
+    app.mask[:] = 0
+    app.set_tool = app._set_tool("wand")
+    x0, y0, s = app._view
+    app._paint_start(Ev(x0 + 100 * s, y0 + 225 * s), False)     # click inside the blue box
+    app._paint_end()
+    assert app.mask[225, 100] == 255 and app.hints[225, 100] == 1
+    assert app.mask[10, 10] == 0                                  # background untouched
+    app._paint_start(Ev(x0 + 100 * s, y0 + 225 * s), True)      # right click removes it again
+    app._paint_end()
+    assert app.mask[225, 100] == 0 and app.hints[225, 100] == 2
+    app.undo_last()
+    assert app.mask[225, 100] == 255 and app.hints[225, 100] == 1   # undo restores hints too
+
+
+def test_refine_uses_the_marked_areas(app, scene_path):
+    app.load_path(str(scene_path))
+    wait_for_mask(app)
+    app.mask[:] = 0                                              # pretend detection found nothing
+    app.snap.set(False)
+    app.tool.set("keep")
+    app.brush.set(10)
+    stroke(app, [(150, 150), (200, 150), (250, 150)])           # mark the ellipse
+    app.tool.set("erase")
+    stroke(app, [(10, 10), (390, 10)])                           # mark background
+    stroke(app, [(10, 290), (390, 290)])
+    app.refine()
+    wait_idle(app)
+    assert app.mask[150, 120] > 127 and app.mask[5, 5] < 128     # subject found, bg removed
+
+
+def test_box_tool_selects_inside_the_box(app, scene_path):
+    app.load_path(str(scene_path))
+    wait_for_mask(app)
+    app.mask[:] = 0
+    app._set_tool("box")
+    stroke(app, [(60, 40), (200, 150), (340, 275)])
+    wait_idle(app)
+    assert app.mask[150, 120] > 127
+    assert app.mask[:25].max() == 0 and app.mask[:, :40].max() == 0
+
+
+def test_glow_and_region_overlays_render(app, scene_path):
+    app.load_path(str(scene_path))
+    wait_for_mask(app)
+    x0, y0, s = app._view
+    app._cursor(Ev(x0 + 100 * s, y0 + 225 * s))
+    for tool in ("wand", "keep", "box"):
+        app._set_tool(tool)
+        app._update_overlay()
+        assert app.canvas.find_withtag("ovl"), tool
+    app.glow.set(False)
+    app._set_tool("box")
+    app._update_overlay()
+    assert not app.canvas.find_withtag("ovl")

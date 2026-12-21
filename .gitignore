@@ -7,7 +7,6 @@ dist/
 .venv/
 venv/
 .eggs/
-.github/
 
 # Tooling
 .pytest_cache/
@@ -24,3 +23,4 @@ Thumbs.db
 # back2Black output and model downloads
 back2black_out/
 *.spec
+.github/

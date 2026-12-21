@@ -11,13 +11,13 @@ def iou(a, b):
 
 
 def test_detect_mask_matches_ground_truth(scene, scene_image):
-    mask = engine.detect_mask(scene_image, "auto")
+    mask = engine.detect_mask(scene_image, "classic")
     assert mask.shape == scene[1].shape and mask.dtype == np.uint8
     assert iou(mask, scene[1]) > 0.93
 
 
 def test_hole_inside_subject_stays_transparent(scene_image):
-    out = engine.process(scene_image, "transparent")
+    out = engine.process(scene_image, "transparent", "classic")
     assert out.mode == "RGBA"
     a = np.array(out)[..., 3]
     assert a[150, 200] == 0          # hole
@@ -28,7 +28,7 @@ def test_hole_inside_subject_stays_transparent(scene_image):
 @pytest.mark.parametrize("bg,corner", [("black", (0, 0, 0)), ("white", (255, 255, 255)),
                                         ("#ff7a00", (255, 122, 0)), ("#f70", (255, 119, 0))])
 def test_solid_backgrounds(scene_image, bg, corner):
-    out = engine.process(scene_image, bg)
+    out = engine.process(scene_image, bg, "classic")
     assert out.mode == "RGB"
     assert tuple(np.array(out)[5, 5]) == corner
 
@@ -37,7 +37,7 @@ def test_image_background_is_cover_cropped(tmp_path, scene_image):
     g = np.dstack([np.tile(np.arange(100, dtype=np.uint8) * 2, (50, 1))] * 3)   # 100x50, wide
     p = tmp_path / "bg.png"
     Image.fromarray(g).save(p)
-    out = engine.process(scene_image, str(p))
+    out = engine.process(scene_image, str(p), "classic")
     assert out.size == scene_image.size
     arr = np.array(out)
     assert arr[5, 5].tolist() != arr[5, 390].tolist()         # gradient survived the resize
@@ -84,7 +84,7 @@ def test_process_folder(tmp_path, scene_path):
     (folder / "notes.txt").write_text("ignore me")
     (folder / "broken.jpg").write_bytes(b"not an image")
     seen = []
-    done, fails, out = engine.process_folder(folder, bg="white",
+    done, fails, out = engine.process_folder(folder, bg="white", engine="classic",
                                              progress=lambda i, n, name: seen.append(name))
     assert done == 2 and [n for n, _ in fails] == ["broken.jpg"]
     assert sorted(p.name for p in out.iterdir()) == ["a_white.png", "b_white.png"]
