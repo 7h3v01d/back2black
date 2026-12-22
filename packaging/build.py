@@ -8,15 +8,45 @@ Run it on the OS you are building for: PyInstaller cannot cross-compile.
 Output: dist/back2Black-<version>-<os>[-ai].zip
 """
 import argparse
+import os
 import platform
-import shutil
+import stat
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "src"))
+
+
+def zip_tree(folder: Path, archive: Path):
+    """Zip `folder` (kept as the top-level entry) with Unix permissions and symlinks intact.
+    shutil.make_archive loses both, which leaves an unpacked app that cannot be started."""
+    folder, archive = Path(folder), Path(archive)
+    archive.unlink(missing_ok=True)
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
+        for path in [folder, *sorted(folder.rglob("*"))]:
+            name = path.relative_to(folder.parent).as_posix()
+            st = path.lstat()
+            if path.is_symlink():
+                info = zipfile.ZipInfo(name)
+                info.create_system = 3
+                info.external_attr = (stat.S_IFLNK | 0o777) << 16
+                z.writestr(info, os.readlink(path))
+            elif path.is_dir():
+                info = zipfile.ZipInfo(name + "/")
+                info.create_system = 3
+                info.external_attr = ((stat.S_IFDIR | stat.S_IMODE(st.st_mode)) << 16) | 0x10
+                z.writestr(info, b"")
+            else:
+                info = zipfile.ZipInfo.from_file(path, name)
+                info.create_system = 3
+                info.external_attr = (stat.S_IFREG | stat.S_IMODE(st.st_mode)) << 16
+                info.compress_type = zipfile.ZIP_DEFLATED
+                with open(path, "rb") as fh:
+                    z.writestr(info, fh.read())
 
 
 def main(argv=None):
@@ -57,22 +87,13 @@ def main(argv=None):
 
     dist = ROOT / "dist"
     suffix = "-ai" if args.ai else ""
-    base = dist / f"{args.name}-{__version__}-{system}{suffix}"
-    # macOS --windowed also leaves a plain folder next to the .app: ship the .app only
+    archive = dist / f"{args.name}-{__version__}-{system}{suffix}.zip"
     src_dir = dist / (f"{args.name}.app" if system == "macos" else args.name)
     if not src_dir.exists():
         sys.exit(f"build output not found: {src_dir}")
-    if system == "macos":
-        staging = dist / "_zip"
-        shutil.rmtree(staging, ignore_errors=True)
-        staging.mkdir()
-        subprocess.check_call(["ditto", str(src_dir), str(staging / src_dir.name)])
-        archive = shutil.make_archive(str(base), "zip", str(staging))
-        shutil.rmtree(staging)
-    else:
-        archive = shutil.make_archive(str(base), "zip", str(dist), src_dir.name)
+    zip_tree(src_dir, archive)
     print("built", archive)
-    return archive
+    return str(archive)
 
 
 if __name__ == "__main__":

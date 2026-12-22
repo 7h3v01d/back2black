@@ -1,5 +1,38 @@
 # Changelog
 
+## 1.4.1 (hardening)
+
+From an independent review of 1.4.0. Each fix has a regression test.
+
+- **Opening another image while detection or refine is running** no longer lets the old
+  result land on the new image (a 20x20 photo could end up with a 10x10 mask). Detect/refine
+  are cancelled on open; save and batch are not interrupted (opening is refused meanwhile);
+  undo is blocked while a job runs.
+- **Batch outputs:** `a.jpg` and `a.png` no longer overwrite each other, outputs can never
+  replace an input file, and the count reports only files actually written.
+  `--keep-existing` keeps earlier results.
+- **Transparent PNGs no longer carry the old background's colours** in fully transparent
+  pixels.
+- **Failures can no longer hang the app:** an unusable batch output folder, a failing
+  callback or a failing soft-edge warm-up leave the interface responsive; errors are shown.
+- Files are written atomically; the CLI and the save dialog refuse to replace the original.
+  Closing during a save or batch asks first.
+- The status line says which engine really ran (and why a fallback happened); soft edges
+  without pymatting is an error instead of being silently ignored.
+- Replacing a background image file is noticed (no stale cache).
+- Images with their own transparency keep it.
+- Trim / square padding with an image background shows the background, not smeared subject.
+- Preview: drop shadow and image backgrounds now match the export when zoomed or panned.
+- Undo history is limited by memory (160 MB) as well as count.
+- Empty or whole-image detections are flagged instead of reported as OK.
+- Options are range-checked (NaN, infinity, negative sizes, unknown models are rejected).
+- Release builds: archives keep symlinks and permissions, are verified after extraction
+  (`packaging/verify_archive.py`), and use pinned build dependencies. The AI self-test now
+  checks capabilities instead of judging a synthetic rectangle.
+
+Known limits: wand and edge preparation still run on the interface thread (about 0.2 s on
+12 MP); very large photos were not profiled; the sidebar is not scrollable on small screens.
+
 ## 1.4.0
 
 - **Drop shadow** (`--shadow 0-1`, GUI slider with live preview). Works on white, colour,

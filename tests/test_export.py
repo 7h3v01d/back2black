@@ -3,7 +3,7 @@ import pytest
 from PIL import Image
 
 from back2black.cli import main
-from back2black.engine import PAD_FRAC, compose, finish, process
+from back2black.engine import PAD_FRAC, compose, process
 
 
 def _box_case(w=200, h=100):
@@ -74,18 +74,22 @@ def test_trim_then_square_then_resize_order():
     assert out.size == (30, 30)
 
 
-def test_image_background_pads_by_repeating_edges(tmp_path):
+def test_image_background_padding_is_background_not_subject(tmp_path):
+    """Regression (B2B-010): padding used to repeat the subject's edge pixels."""
     bgp = tmp_path / "bg.png"
     Image.new("RGB", (50, 50), (10, 200, 10)).save(bgp)
     img = Image.new("RGB", (100, 100), (90, 90, 90))
-    alpha = Image.new("L", (100, 100), 255)
-    out = compose(img, alpha, str(bgp), clean=False, trim=True)
-    assert out.width > 100 and out.getpixel((0, 0)) == (90, 90, 90)  # replicated border
+    alpha = Image.new("L", (100, 100), 255)                      # subject fills the frame
+    out = compose(img, alpha, str(bgp), clean=False, trim=True, square=True)
+    m = round(100 * PAD_FRAC)
+    assert out.size == (100 + 2 * m, 100 + 2 * m)
+    assert out.getpixel((0, 0)) == (10, 200, 10)                 # real background
+    assert out.getpixel((out.width // 2, out.height // 2)) == (90, 90, 90)
 
 
 def test_empty_subject_is_left_alone():
     img = Image.new("RGB", (60, 40), (5, 5, 5))
-    out = finish(img, Image.new("L", (60, 40), 0), trim=True)
+    out = compose(img, Image.new("L", (60, 40), 0), "black", clean=False, trim=True)
     assert out.size == (60, 40)
 
 

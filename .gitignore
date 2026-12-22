@@ -8,6 +8,9 @@ dist/
 venv/
 .eggs/
 
+.github/
+.old/
+
 # Tooling
 .pytest_cache/
 .ruff_cache/
@@ -19,8 +22,6 @@ htmlcov/
 .idea/
 .DS_Store
 Thumbs.db
-
-.github/
 
 # back2Black output and model downloads
 back2black_out/

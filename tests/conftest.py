@@ -41,3 +41,24 @@ def scene_image(scene):
 def _isolated_config(tmp_path, monkeypatch):
     """Never read or write the developer's real settings file."""
     monkeypatch.setenv("BACK2BLACK_CONFIG_DIR", str(tmp_path / "cfg"))
+
+
+@pytest.fixture
+def app():
+    """A GUI window on a (virtual) display; skips when tkinter or a display is missing."""
+    import gc
+
+    tkinter = pytest.importorskip("tkinter")
+    gui = pytest.importorskip("back2black.gui")
+    try:
+        a = gui.App()
+    except tkinter.TclError:
+        pytest.skip("no display available")
+    a.geometry("1100x800+0+0")
+    a.engine_var.set("classic")          # deterministic, no model download
+    yield a
+    try:
+        a.destroy()
+    except tkinter.TclError:             # a test may already have closed the window
+        pass
+    gc.collect()                         # drop Tk images on the main thread

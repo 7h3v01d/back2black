@@ -1,33 +1,37 @@
 """Tkinter GUI: dark industrial editor with zoom/pan, touch-up brush and batch mode."""
 import math
+import os
 import queue
 import sys
 import threading
+import traceback
 from pathlib import Path
 
 import cv2
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageChops
 
 from . import settings as prefs
 from .detect import (
     AI_MODELS,
     DEFAULT_MODEL,
     refine_with_hints,
-    resolved_engine,
 )
 from .engine import (
     IMG_EXT,
     MAX_SIDES,
+    background_view,
     bg_tag,
     compose,
-    detect_mask,
+    detect_mask_info,
     list_images,
     load_image,
+    load_image_alpha,
     process,
     process_folder,
     refine_alpha,
     rembg_available,
+    save_png,
     soft_edges_available,
 )
 from .icon import make_icon
@@ -80,7 +84,12 @@ if HAVE_TK:
             self.src = None          # PIL source image (RGB, full-res)
             self.mask = None         # full-res uint8 mask (editable)
             self.path = None
+            self.src_alpha = None    # the file's own transparency (L image) or None
             self.busy = False
+            self.doc_id = 0          # bumped whenever another image is opened
+            self._job = None         # token of the running background job
+            self._job_kind = None    # "detect" | "refine" (cancellable) | "save" | "batch"
+            self._job_seq = 0
             self.show_orig = False
             self.undo = []
             self.q = queue.Queue()
@@ -105,7 +114,7 @@ if HAVE_TK:
             self.model_var = tk.StringVar(value=DEFAULT_MODEL)
             self.clean = tk.BooleanVar(value=True)     # remove old-background halo
             self.soft = tk.BooleanVar(value=False)     # hair / fur matting (on save)
-            self._soft_warm = False
+            self._soft_state = None                    # None | 'warming' | 'ready'
             self.glow = tk.BooleanVar(value=True)      # glowing edge flashlight
             self.shadow = tk.IntVar(value=0)           # drop shadow strength, percent
             self.trim = tk.BooleanVar(value=False)     # crop to subject on save
@@ -135,7 +144,7 @@ if HAVE_TK:
             self.protocol("WM_DELETE_WINDOW", self._on_close)
             if self.soft.get():
                 self.after(800, self._soft_changed)
-            self.after(60, self._poll)
+            self._poll_id = self.after(60, self._poll)
 
         _SIZE_LABELS = tuple("OFF" if v == 0 else str(v) for v in MAX_SIDES)
 
@@ -158,7 +167,7 @@ if HAVE_TK:
             self.feather.set(d["feather"])
             self.shift.set(d["shift"])
             self.clean.set(d["clean"])
-            self.soft.set(d["soft"])
+            self.soft.set(d["soft"] and soft_edges_available())
             self.brush.set(d["brush"])
             self.tol.set(d["tol"])
             self.snap.set(d["snap"])
@@ -187,9 +196,20 @@ if HAVE_TK:
             }
 
         def _on_close(self):
+            if self.busy and self._job_kind in ("save", "batch"):
+                what = "A save" if self._job_kind == "save" else "A batch"
+                if not messagebox.askyesno(
+                        "back2Black",
+                        f"{what} is still running. Quit anyway?\n"
+                        "Files already finished are kept; the one in progress is discarded."):
+                    return
             try:
                 prefs.save(self._current_settings())
             except Exception:           # never block closing the window
+                pass
+            try:
+                self.after_cancel(self._poll_id)
+            except Exception:
                 pass
             self.destroy()
 
@@ -455,18 +475,30 @@ if HAVE_TK:
         def _soft_changed(self):
             if not self.soft.get():
                 return
-            if self._soft_warm:
+            if self._soft_state == "ready":
                 self.set_status("SOFT EDGES: SOLVED WHEN YOU SAVE")
                 return
-            self._soft_warm = True
+            if self._soft_state == "warming":
+                return
+            self._soft_state = "warming"
             self.set_status("PREPARING SOFT EDGES (FIRST TIME ONLY, UP TO 30 S)...")
+
+            def ok():
+                self._soft_state = "ready"
+                if not self.busy:
+                    self.set_status("SOFT EDGES READY: SOLVED WHEN YOU SAVE")
+
+            def failed(err):
+                self._soft_state = None             # try again next time it is ticked
+                if not self.busy:
+                    self.set_status(f"SOFT EDGES UNAVAILABLE: {type(err).__name__}")
 
             def work():
                 try:
                     warm_up_soft_edges()
-                    self.q.put(lambda: self.set_status("SOFT EDGES READY: SOLVED WHEN YOU SAVE"))
+                    self.q.put(ok)
                 except Exception as exc:
-                    self.q.put(lambda err=exc: self._fail(err))
+                    self.q.put(lambda err=exc: failed(err))
 
             threading.Thread(target=work, daemon=True).start()
 
@@ -474,12 +506,70 @@ if HAVE_TK:
             self.status.config(text=msg.upper())
 
         def _poll(self):
+            """Run callbacks queued by worker threads. One failing callback must not stop
+            the loop, so the next tick is always scheduled."""
             try:
                 while True:
-                    self.q.get_nowait()()
-            except queue.Empty:
-                pass
-            self.after(60, self._poll)
+                    try:
+                        cb = self.q.get_nowait()
+                    except queue.Empty:
+                        break
+                    try:
+                        cb()
+                    except Exception as exc:        # visible, but the app keeps running
+                        traceback.print_exc()
+                        self.busy = False
+                        self._job = self._job_kind = None
+                        self.set_status(f"INTERNAL ERROR: {type(exc).__name__}")
+            finally:
+                try:
+                    self._poll_id = self.after(60, self._poll)
+                except tk.TclError:                 # window already destroyed
+                    pass
+
+        # ---------- background jobs ----------
+        def _start_job(self, kind, status, work, done, doc_bound=True):
+            """Run `work()` in a thread and hand its result to `done(result)` on the UI thread.
+
+            Exactly one job runs at a time. A job tied to the open document (detect, refine)
+            is dropped if another image has been opened meanwhile; failures always reset the
+            busy state and are shown to the user."""
+            self._job_seq += 1
+            token = self._job_seq
+            self._job, self._job_kind, self.busy = token, kind, True
+            doc = self.doc_id if doc_bound else None
+            self.set_status(status)
+
+            def run():
+                try:
+                    result = work()
+                except Exception as exc:
+                    self.q.put(lambda err=exc: self._job_failed(token, err))
+                    return
+                self.q.put(lambda: self._job_done(token, doc, done, result))
+
+            threading.Thread(target=run, daemon=True).start()
+
+        def _job_done(self, token, doc, done, result):
+            if token != self._job:              # cancelled: another image was opened
+                return
+            self.busy, self._job, self._job_kind = False, None, None
+            if doc is not None and doc != self.doc_id:
+                return
+            try:
+                done(result)
+            except Exception as exc:
+                self._fail(exc)
+
+        def _job_failed(self, token, err):
+            if token != self._job:
+                return
+            self.busy, self._job, self._job_kind = False, None, None
+            self._fail(err)
+
+        def _cancel_doc_job(self):
+            """Forget a running detect/refine (its result would belong to the old image)."""
+            self.busy, self._job, self._job_kind = False, None, None
 
         # ---------- loading / detection ----------
         def open_image(self):
@@ -490,12 +580,19 @@ if HAVE_TK:
                 self.load_path(p)
 
         def load_path(self, p):
+            if self.busy:
+                if self._job_kind in ("detect", "refine"):
+                    self._cancel_doc_job()          # its result would be for the old image
+                else:
+                    self.set_status("BUSY: WAIT FOR THE SAVE / BATCH TO FINISH")
+                    return
             try:
-                img = load_image(p)
+                img, alpha = load_image_alpha(p)
             except Exception as e:
                 messagebox.showerror("back2Black", f"Cannot open image:\n{e}")
                 return
-            self.src, self.path, self.mask = img, Path(p), None
+            self.doc_id += 1
+            self.src, self.src_alpha, self.path, self.mask = img, alpha, Path(p), None
             self._remember_dir(p)
             self.hints = np.zeros((img.height, img.width), np.uint8)
             self._wand_cache = None
@@ -521,31 +618,36 @@ if HAVE_TK:
                 return
             if self.mask is not None:
                 self._push_undo()
-            self.busy = True
-            self.set_status("DETECTING EDGES...")
             src, engine, model = self.src, self.engine_var.get(), self.model_var.get()
-            label = resolved_engine(engine)
 
             def work():
-                try:
-                    m = detect_mask(src, engine, model)
-                    self.q.put(lambda: self._done_detect(m, label=label))
-                except Exception as exc:
-                    self.q.put(lambda err=exc: self._fail(err))
+                return detect_mask_info(src, engine, model)
 
-            threading.Thread(target=work, daemon=True).start()
+            def done(res):
+                m, info = res
+                label = info["engine"] + (f" - {info['note']}" if info["note"] else "")
+                self._done_detect(m, label=label)
+
+            self._start_job("detect", "DETECTING EDGES...", work, done)
 
         def _done_detect(self, m, reset_hints=True, label=""):
-            self.busy = False
+            if m.shape != (self.src.height, self.src.width):
+                raise ValueError("result does not match the open image")
             self.mask = np.ascontiguousarray(m)
             if reset_hints:
                 self.hints = np.zeros(self.mask.shape, np.uint8)
             tag = f"  [{label}]" if label else ""
-            self.set_status(f"OK  {self.src.width}x{self.src.height}{tag}")
+            share = float((self.mask > 127).mean())
+            verdict = "OK"
+            if share < 0.005:
+                verdict = "NOTHING FOUND - try the Box or Wand tool"
+            elif share > 0.995:
+                verdict = "WHOLE IMAGE SELECTED - try Erase, Box or another engine"
+            self.set_status(f"{verdict}  {self.src.width}x{self.src.height}{tag}")
             self._render()
 
         def _fail(self, e):
-            self.busy = False
+            self.busy, self._job, self._job_kind = False, None, None
             self.set_status("FAILED")
             messagebox.showerror("back2Black", str(e))
 
@@ -563,38 +665,43 @@ if HAVE_TK:
             if not list_images(folder):
                 messagebox.showinfo("back2Black", "No images found in that folder.")
                 return
-            self.busy = True
             cfg = dict(bg=self._bg_spec(), engine=self.engine_var.get(),
                        feather=self.feather.get(), shift=self.shift.get(),
                        model=self.model_var.get(), clean=self.clean.get(),
-                       soft=self.soft.get(), fx=self._export_fx())
+                       soft=self.soft.get() and soft_edges_available(), fx=self._export_fx())
 
             def prog(i, n, name):
                 self.q.put(lambda: self.set_status(f"BATCH {i}/{n}  {name}"))
 
             def work():
-                done, fails, outdir = process_folder(folder, progress=prog, **cfg)
+                return process_folder(folder, progress=prog, **cfg)
 
-                def finish():
-                    self.busy = False
-                    self.set_status(f"BATCH DONE {done} OK, {len(fails)} FAILED")
-                    msg = f"{done} image(s) saved to:\n{outdir}"
-                    if fails:
-                        msg += "\n\nFailed:\n" + "\n".join(f"{n}: {e}" for n, e in fails[:8])
-                    messagebox.showinfo("back2Black", msg)
+            def done(res):
+                n_ok, fails, outdir = res
+                self.set_status(f"BATCH DONE {n_ok} OK, {len(fails)} FAILED")
+                msg = f"{n_ok} image(s) saved to:\n{outdir}"
+                if fails:
+                    msg += "\n\nFailed:\n" + "\n".join(f"{n}: {e}" for n, e in fails[:8])
+                messagebox.showinfo("back2Black", msg)
 
-                self.q.put(finish)
-
-            threading.Thread(target=work, daemon=True).start()
+            self._start_job("batch", "BATCH STARTING...", work, done, doc_bound=False)
 
         # ---------- tools: brush, wand, box, refine ----------
+        UNDO_BYTES = 160 * 1024 * 1024          # history budget (mask + hints per step)
+
         def _push_undo(self):
             if self.mask is None:
                 return
             self.undo.append((self.mask.copy(), self.hints.copy()))
             del self.undo[:-10]
+            step = self.mask.nbytes + self.hints.nbytes
+            while len(self.undo) > 1 and len(self.undo) * step > self.UNDO_BYTES:
+                del self.undo[0]
 
         def undo_last(self):
+            if self.busy:
+                self.set_status("BUSY: UNDO AFTER THE CURRENT OPERATION")
+                return
             if self.undo:
                 self.mask, self.hints = self.undo.pop()
                 self.set_status("UNDO")
@@ -780,19 +887,14 @@ if HAVE_TK:
             if self.src is None or self.mask is None or self.busy:
                 return
             self._push_undo()
-            self.busy = True
-            self.set_status("REFINING...")
             src, hints = self.src, self.hints.copy()
             mask = self.mask.copy() if use_mask else None
 
             def work():
-                try:
-                    m = refine_with_hints(src, mask, hints, rect=rect)
-                    self.q.put(lambda: self._done_detect(m, reset_hints=False, label="refined"))
-                except Exception as exc:
-                    self.q.put(lambda err=exc: self._fail(err))
+                return refine_with_hints(src, mask, hints, rect=rect)
 
-            threading.Thread(target=work, daemon=True).start()
+            self._start_job("refine", "REFINING...", work,
+                            lambda m: self._done_detect(m, reset_hints=False, label="refined"))
 
         # -- cursor and glowing overlays --
         def _leave(self, _e):
@@ -1027,8 +1129,19 @@ if HAVE_TK:
                     m = cv2.resize(self.mask[it:ib, il:ir], size,
                                    interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_LINEAR)
                     a = refine_alpha(m, self.feather.get() * s, int(round(self.shift.get() * s)))
-                    img = compose(self._small, a, self._bg_spec(), self.clean.get(),
-                                  shadow=self.shadow.get() / 100.0)
+                    if self.src_alpha is not None:
+                        a = ImageChops.multiply(
+                            a, self.src_alpha.resize(size, Image.BILINEAR, box=box))
+                    spec = self._bg_spec()
+                    layer = None
+                    if spec not in ("black", "white", "transparent") and not spec.startswith("#"):
+                        try:                 # image background laid out as in the export
+                            layer = background_view(spec, self.src.size, box, size)
+                        except Exception:
+                            layer = None
+                    img = compose(self._small, a, spec, self.clean.get(),
+                                  shadow=self.shadow.get() / 100.0,
+                                  shadow_side=max(W, H) * s, bg_layer=layer)
                 if img.mode == "RGBA":
                     img = Image.alpha_composite(
                         self._checker(size).convert("RGBA"), img).convert("RGB")
@@ -1054,27 +1167,29 @@ if HAVE_TK:
                 initialfile=f"{self.path.stem}_{bg_tag(bg)}.png", filetypes=[("PNG", "*.png")])
             if not p:
                 return
-            self.busy = True
-            self.set_status("SAVING...")
-            src, mask = self.src, self.mask.copy()
+            try:
+                if Path(p).exists() and os.path.samefile(p, self.path):
+                    messagebox.showwarning(
+                        "back2Black", "That would replace the original image.\n"
+                                      "Choose a different file name.")
+                    return
+            except OSError:
+                pass
+            src, mask, alpha = self.src, self.mask.copy(), self.src_alpha
             opts = dict(feather=self.feather.get(), shift=self.shift.get(),
-                        clean=self.clean.get(), soft=self.soft.get(),
-                        fx=self._export_fx())
+                        clean=self.clean.get(), soft=self.soft.get() and soft_edges_available(),
+                        fx=self._export_fx(), src_alpha=alpha)
 
             def work():
-                try:
-                    process(src, bg, mask=mask, **opts).save(p, "PNG")
-                    self.q.put(lambda: self._saved(p))
-                except Exception as exc:
-                    self.q.put(lambda err=exc: self._fail(err))
+                save_png(process(src, bg, mask=mask, **opts), p)
+                return p
 
-            threading.Thread(target=work, daemon=True).start()
+            self._start_job("save", "SAVING...", work, self._saved, doc_bound=False)
 
         def _save_dir(self):
             return self.last_dir or str(self.path.parent)
 
         def _saved(self, path):
-            self.busy = False
             self._remember_dir(path)
             self.set_status(f"SAVED {Path(path).name}")
 

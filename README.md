@@ -1,7 +1,8 @@
 # back2Black
 
-Cut the subject out of any photo and swap the background: **black, white, any colour, any image, or a transparent PNG**.
+Cut the subject out of a photo and swap the background: **black, white, any colour, any image, or a transparent PNG**.
 Includes a dark industrial desktop app with a smart touch-up brush, and a command line for scripts and batch jobs.
+Detection is automatic but not perfect: check the preview, and use the wand, box and brush tools on difficult photos.
 
 ![back2Black GUI](docs/screenshot.png)
 
@@ -70,6 +71,25 @@ Each [release](../../releases) has zips for Windows, macOS and Linux: unzip and 
 soft edges (about 300 MB, and it downloads a ~170 MB model on first use). The builds are not
 code-signed, so Windows SmartScreen or macOS Gatekeeper will warn the first time (Windows:
 More info, Run anyway; macOS: right-click, Open).
+
+### Files, overwriting and privacy
+
+- **Nothing is written over your originals.** Output names get a background tag
+  (`photo_white.png`). In a folder, two inputs with the same name but different extensions
+  (`a.jpg`, `a.png`) become `a_jpg_white.png` and `a_png_white.png`; an output is never
+  allowed to replace an input file. Re-running a batch replaces the previous results unless
+  you pass `--keep-existing`, which adds a number instead. Files are written to a temporary
+  name and moved into place, so an interrupted save cannot leave a damaged result.
+- **Transparent PNGs** contain no colour data in fully transparent pixels. Cutting out a
+  background is still an edit, not secure redaction: semi-transparent edge pixels keep some
+  of the original picture.
+- **Images that already have transparency** keep it: the result is limited to what the original
+  showed. The drop shadow preview matches the export; trim, square and max size apply when
+  saving. With an image background, trim or square show more of that background around the
+  subject (the picture is fitted to the new canvas).
+- **Offline use:** the classic engine and the lite app work fully offline. The AI engine needs
+  its model, which is downloaded on first use; if that fails, *Auto* falls back to classic and
+  the status line (and CLI) say so. Choosing *AI* without rembg installed also says so.
 
 ### Remembered settings
 

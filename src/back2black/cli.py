@@ -1,5 +1,7 @@
 """Command line interface: single images, whole folders, or launch the GUI."""
 import argparse
+import math
+import os
 import sys
 from pathlib import Path
 
@@ -8,10 +10,12 @@ from .engine import (
     DEFAULT_MODEL,
     ENGINES,
     bg_tag,
-    load_image,
+    detect_mask_info,
+    load_image_alpha,
     process,
     process_folder,
     rembg_available,
+    save_png,
     soft_edges_available,
     validate_bg,
 )
@@ -33,7 +37,7 @@ def main(argv=None):
     ap.add_argument("--engine", choices=ENGINES, default="auto",
                     help="auto = AI when installed, else classic (default); "
                          "ai = rembg neural model; classic = OpenCV GrabCut")
-    ap.add_argument("--model", default=DEFAULT_MODEL,
+    ap.add_argument("--model", default=DEFAULT_MODEL, choices=AI_MODELS, metavar="MODEL",
                     help="AI model: " + ", ".join(AI_MODELS) + " (default %(default)s)")
     ap.add_argument("--soft-edges", action="store_true",
                     help="solve hair / fur / fine-edge transparency from the photo "
@@ -50,6 +54,8 @@ def main(argv=None):
                     help="shrink so the longest side is at most PX")
     ap.add_argument("--feather", type=float, default=1.2)
     ap.add_argument("--shift", type=int, default=0, help="grow(+)/shrink(-) edge in px")
+    ap.add_argument("--keep-existing", action="store_true",
+                    help="never replace an existing output file (a number is added instead)")
     ap.add_argument("-o", "--output", help="output file (or output folder in batch mode)")
     a = ap.parse_args(argv)
 
@@ -70,26 +76,50 @@ def main(argv=None):
     elif a.soft_edges:
         print("note: the first soft-edges run compiles the matting code (up to ~30 s); "
               "later runs are fast", file=sys.stderr)
-    if not 0 <= a.shadow <= 1:
-        ap.error("--shadow must be between 0 and 1")
-    if a.max_size < 0:
-        ap.error("--max-size must be positive")
+    for name, val, lo, hi in (("--shadow", a.shadow, 0, 1), ("--feather", a.feather, 0, 64),
+                              ("--shift", a.shift, -64, 64), ("--max-size", a.max_size, 0, 65535)):
+        if not (isinstance(val, (int, float)) and math.isfinite(val) and lo <= val <= hi):
+            ap.error(f"{name} must be between {lo} and {hi}")
     fx = dict(shadow=a.shadow, trim=a.trim, square=a.square, max_side=a.max_size)
+    soft = a.soft_edges and soft_edges_available()
     src = Path(a.path)
-    if src.is_dir():
-        done, fails, outdir = process_folder(
-            src, a.output, a.bg, a.engine, a.feather, a.shift,
-            progress=lambda i, n, name: print(f"[{i}/{n}] {name}"),
-            model=a.model, clean=not a.no_clean, soft=a.soft_edges, fx=fx)
-        print(f"{done} saved to {outdir}")
-        for n, e in fails:
-            print(f"FAILED {n}: {e}", file=sys.stderr)
-        return 1 if fails else 0
+    try:
+        if src.is_dir():
+            return _run_folder(a, src, soft, fx)
+        return _run_file(a, src, soft, fx)
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
 
-    out = process(load_image(src), a.bg, a.engine, a.feather, a.shift,
-                  model=a.model, clean=not a.no_clean, soft=a.soft_edges, fx=fx)
+
+def _run_folder(a, src, soft, fx):
+    done, fails, outdir = process_folder(
+        src, a.output, a.bg, a.engine, a.feather, a.shift,
+        progress=lambda i, n, name: print(f"[{i}/{n}] {name}"),
+        model=a.model, clean=not a.no_clean, soft=soft, fx=fx,
+        overwrite=not a.keep_existing)
+    print(f"{done} saved to {outdir}")
+    for n, e in fails:
+        print(f"FAILED {n}: {e}", file=sys.stderr)
+    return 1 if fails else 0
+
+
+def _run_file(a, src, soft, fx):
     dst = Path(a.output) if a.output else src.with_name(f"{src.stem}_{bg_tag(a.bg)}.png")
-    out.save(dst, "PNG")
+    if dst.exists() and os.path.samefile(dst, src):
+        raise ValueError(f"the output would replace the original image: {src}")
+    if dst.exists() and a.keep_existing:
+        n = 2
+        while dst.with_name(f"{dst.stem}_{n}{dst.suffix}").exists():
+            n += 1
+        dst = dst.with_name(f"{dst.stem}_{n}{dst.suffix}")
+    rgb, src_alpha = load_image_alpha(src)
+    mask, info = detect_mask_info(rgb, a.engine, a.model)
+    if info["note"] and rembg_available():          # the AI model failed to run
+        print(f"note: {info['note']}", file=sys.stderr)
+    out = process(rgb, a.bg, a.engine, a.feather, a.shift, mask=mask,
+                  clean=not a.no_clean, soft=soft, fx=fx, src_alpha=src_alpha)
+    save_png(out, dst)
     print(f"saved {dst}")
     return 0
 

@@ -197,18 +197,36 @@ def classic_mask(img: Image.Image) -> np.ndarray:
 # --------------------------------------------------------------------------
 # public API
 # --------------------------------------------------------------------------
-def detect_mask(img: Image.Image, engine: str = "auto", model: str = DEFAULT_MODEL) -> np.ndarray:
-    """Subject mask (uint8 0..255) at full image resolution."""
+def detect_mask_info(img: Image.Image, engine: str = "auto", model: str = DEFAULT_MODEL):
+    """Like `detect_mask`, but also says what really happened.
+
+    Returns ``(mask, info)`` with ``info = {"engine": "ai" | "classic", "model": str | None,
+    "note": str}``. ``note`` is empty unless the engine asked for could not be used (rembg
+    missing, or the model failed to load), in which case the classic engine ran instead.
+    """
     if engine not in ENGINES:
         raise ValueError(f"engine must be one of {ENGINES}")
-    if engine != "classic" and rembg_available():
-        try:
-            return ai_mask(img, model)
-        except Exception:
+    if model not in AI_MODELS:
+        raise ValueError(f"model must be one of {AI_MODELS}")
+    note = ""
+    if engine != "classic":
+        if not rembg_available():
             if engine == "ai":
-                raise
-            # auto: model unavailable (offline first run?) -> fall back to classic
-    return classic_mask(img)
+                note = "AI engine not installed: used classic"
+        else:
+            try:
+                return ai_mask(img, model), {"engine": "ai", "model": model, "note": ""}
+            except Exception as exc:
+                if engine == "ai":
+                    raise
+                # auto: model unavailable (offline first run?) -> fall back to classic
+                note = f"AI model failed ({type(exc).__name__}): used classic"
+    return classic_mask(img), {"engine": "classic", "model": None, "note": note}
+
+
+def detect_mask(img: Image.Image, engine: str = "auto", model: str = DEFAULT_MODEL) -> np.ndarray:
+    """Subject mask (uint8 0..255) at full image resolution."""
+    return detect_mask_info(img, engine, model)[0]
 
 
 def _cover(flag: np.ndarray, size) -> np.ndarray:

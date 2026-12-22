@@ -99,10 +99,12 @@ def test_process_soft_option(scene_image):
     assert a[150, 120] == 255 and a[5, 5] == 0
 
 
-def test_soft_flag_is_ignored_gracefully_without_pymatting(scene_image, monkeypatch):
+def test_soft_flag_without_pymatting_is_a_clear_error(scene_image, monkeypatch):
+    """Regression (B2B-007): used to be silently ignored at library level."""
+    import pytest
     monkeypatch.setattr(engine, "soft_edges_available", lambda: False)
-    out = engine.process(scene_image, "black", "classic", soft=True)   # falls back to feathering
-    assert out.size == scene_image.size
+    with pytest.raises(RuntimeError, match="pymatting"):
+        engine.process(scene_image, "black", "classic", soft=True)
 
 
 def test_warm_up_runs_quickly_once_compiled():

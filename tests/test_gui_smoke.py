@@ -7,42 +7,12 @@ import pytest
 
 tkinter = pytest.importorskip("tkinter")
 gui = pytest.importorskip("back2black.gui")
+from helpers import pump, wait_for_mask, wait_idle  # noqa: E402
 
 
 class Ev:
     def __init__(self, x, y, state=0):
         self.x, self.y, self.state, self.delta, self.num = x, y, state, 0, "??"
-
-
-@pytest.fixture
-def app():
-    try:
-        a = gui.App()
-    except tkinter.TclError:
-        pytest.skip("no display available")
-    a.geometry("1100x800+0+0")
-    a.engine_var.set("classic")          # deterministic, no model download
-    yield a
-    try:
-        a.destroy()
-    except tkinter.TclError:             # a test may already have closed the window
-        pass
-    gc.collect()                         # drop Tk images on the main thread
-
-
-def pump(app, seconds):
-    end = time.time() + seconds
-    while time.time() < end:
-        app.update()
-        time.sleep(0.01)
-
-
-def wait_for_mask(app):
-    t = time.time()
-    while app.mask is None and time.time() - t < 20:
-        pump(app, 0.05)
-    assert app.mask is not None
-    pump(app, 0.1)
 
 
 def stroke(app, pts, right=False):
@@ -103,7 +73,7 @@ def test_zoom_and_pan(app, scene_path):
 def test_detection_failure_is_reported(app, scene_path, monkeypatch):
     errors = []
     monkeypatch.setattr(gui.messagebox, "showerror", lambda *a, **k: errors.append(a))
-    monkeypatch.setattr(gui, "detect_mask", lambda *a, **k: (_ for _ in ()).throw(
+    monkeypatch.setattr(gui, "detect_mask_info", lambda *a, **k: (_ for _ in ()).throw(
         RuntimeError("boom")))
     app.load_path(str(scene_path))
     t = time.time()
@@ -112,14 +82,6 @@ def test_detection_failure_is_reported(app, scene_path, monkeypatch):
     assert errors and "boom" in errors[0][1]
     assert app.busy is False
     assert isinstance(app.mask, (type(None), np.ndarray))
-
-
-def wait_idle(app, timeout=20):
-    t = time.time()
-    while app.busy and time.time() - t < timeout:
-        pump(app, 0.05)
-    assert not app.busy
-    pump(app, 0.1)
 
 
 def test_wand_add_remove_and_undo(app, scene_path):
@@ -204,7 +166,7 @@ def test_ticking_soft_edges_warms_up_once(app, scene_path):
     wait_for_mask(app)
     app.soft.set(True)
     app._soft_changed()
-    assert app._soft_warm and "PREPARING" in app.status.cget("text")
+    assert app._soft_state == "warming" and "PREPARING" in app.status.cget("text")
     t = time.time()
     while "READY" not in app.status.cget("text") and time.time() - t < 120:
         pump(app, 0.1)
