@@ -10,6 +10,7 @@ venv/
 
 .github/
 .old/
+*.zip
 
 # Tooling
 .pytest_cache/

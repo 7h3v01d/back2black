@@ -83,13 +83,19 @@ More info, Run anyway; macOS: right-click, Open).
 - **Transparent PNGs** contain no colour data in fully transparent pixels. Cutting out a
   background is still an edit, not secure redaction: semi-transparent edge pixels keep some
   of the original picture.
-- **Images that already have transparency** keep it: the result is limited to what the original
-  showed. The drop shadow preview matches the export; trim, square and max size apply when
-  saving. With an image background, trim or square show more of that background around the
-  subject (the picture is fitted to the new canvas).
+- **Images that already have transparency** keep it: files with an alpha channel, palette
+  transparency or single-colour transparency (PNG, WebP, TIFF), and RGBA images given to the
+  library. The result is limited to what the original showed. The live preview matches the
+  export, including shadows cast from parts of the picture that are off screen (up to about
+  500 preview pixels away); trim, square and max size apply when saving. With an image
+  background, trim or square show more of that background around the subject (the picture is
+  fitted to the new canvas).
 - **Offline use:** the classic engine and the lite app work fully offline. The AI engine needs
-  its model, which is downloaded on first use; if that fails, *Auto* falls back to classic and
-  the status line (and CLI) say so. Choosing *AI* without rembg installed also says so.
+  its model, which is downloaded on first use.
+- **Explicit choices are strict, Auto is forgiving.** `--engine ai` without rembg, or
+  `--soft-edges` without pymatting, stops with an error and writes nothing. `--engine auto`
+  falls back to the classic engine when the AI model cannot run and says so: in the status line,
+  on the command line, and per file in a batch summary.
 
 ### Remembered settings
 

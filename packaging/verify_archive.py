@@ -42,6 +42,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("archive", type=Path)
     ap.add_argument("--ai", action="store_true", help="run the AI / soft-edges self-test")
+    ap.add_argument("--gui", action="store_true",
+                    help="also start the real window (needs a display; use xvfb-run on Linux)")
     a = ap.parse_args(argv)
     with tempfile.TemporaryDirectory(prefix="b2b-verify-") as tmp:
         dest = Path(tmp)
@@ -56,6 +58,13 @@ def main(argv=None):
         print(proc.stderr, end="", file=sys.stderr)
         if proc.returncode != 0:
             sys.exit(f"{exe.name} {flag} failed with exit code {proc.returncode}")
+        if a.gui:
+            proc = subprocess.run([str(exe), "--selftest-gui"], cwd=tmp, timeout=300,
+                                  capture_output=True, text=True)
+            print(proc.stdout, end="")
+            print(proc.stderr, end="", file=sys.stderr)
+            if proc.returncode != 0:
+                sys.exit(f"{exe.name} --selftest-gui failed with exit code {proc.returncode}")
     print("verified", a.archive.name)
 
 

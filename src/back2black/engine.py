@@ -2,11 +2,11 @@
 
 Pure image processing: no GUI imports, safe to use from scripts and servers.
 """
-import functools
 import math
 import os
+import threading
 import uuid
-from collections import Counter
+from collections import Counter, OrderedDict
 from pathlib import Path
 
 import cv2
@@ -34,19 +34,33 @@ def load_image(path) -> Image.Image:
     return load_image_alpha(path)[0]
 
 
+_ORIENT = {2: Image.FLIP_LEFT_RIGHT, 3: Image.ROTATE_180, 4: Image.FLIP_TOP_BOTTOM,
+           5: Image.TRANSPOSE, 6: Image.ROTATE_270, 7: Image.TRANSVERSE, 8: Image.ROTATE_90}
+
+
+def image_alpha(img: Image.Image):
+    """The picture's own transparency as an "L" image, or None if it is fully opaque.
+    Covers every Pillow way of storing it: alpha channels (RGBA, LA, PA), palette
+    transparency and single-colour transparency of RGB / L / P files."""
+    if img.mode in ("RGBA", "LA", "PA", "La", "RGBa") or "transparency" in img.info:
+        a = img.convert("RGBA").getchannel("A")
+        if a.getextrema()[0] < 255:
+            return a
+    return None
+
+
 def load_image_alpha(path):
     """Open an image like `load_image`, but also return its own transparency.
 
-    Returns ``(rgb, alpha)``; ``alpha`` is an "L" image, or None when the file is fully
-    opaque. The final cut-out is limited to what the original already showed.
+    Returns ``(rgb, alpha)``; ``alpha`` is an "L" image (rotated like the picture), or None
+    when the file is fully opaque. The final cut-out is limited to what the original showed.
     """
-    img = ImageOps.exif_transpose(Image.open(path))
-    alpha = None
-    if img.mode in ("RGBA", "LA", "PA") or (img.mode == "P" and "transparency" in img.info):
-        a = img.convert("RGBA").getchannel("A")
-        if a.getextrema()[0] < 255:
-            alpha = a
-    return img.convert("RGB"), alpha
+    raw = Image.open(path)
+    alpha = image_alpha(raw)
+    orient = raw.getexif().get(0x0112)
+    if alpha is not None and orient in _ORIENT:
+        alpha = alpha.transpose(_ORIENT[orient])
+    return ImageOps.exif_transpose(raw).convert("RGB"), alpha
 
 
 def _bounded(value, name, lo, hi, kind=float):
@@ -112,13 +126,39 @@ def _bg_stamp(spec: str):
     return (st.st_mtime_ns, st.st_size)
 
 
-@functools.lru_cache(maxsize=3)
+BG_CACHE_BYTES = 256 * 1024 * 1024          # budget for decoded background-image files
+_bg_cache: "OrderedDict[tuple, Image.Image]" = OrderedDict()
+_bg_cache_bytes = 0
+_bg_lock = threading.Lock()
+
+
 def _cached_bg(spec: str, size: tuple, stamp) -> Image.Image:
+    """Background fitted to `size`. Solid colours are built on demand; fitted image files are
+    kept in a small cache limited by bytes (a picture larger than the budget is not kept)."""
+    global _bg_cache_bytes
     if spec in BG_COLORS:
         return Image.new("RGB", size, BG_COLORS[spec])
     if spec.startswith("#"):
         return Image.new("RGB", size, parse_color(spec))
-    return ImageOps.fit(load_image(spec), size, Image.LANCZOS)   # cover + centre crop
+    key = (spec, size, stamp)
+    with _bg_lock:
+        hit = _bg_cache.get(key)
+        if hit is not None:
+            _bg_cache.move_to_end(key)
+            return hit
+    img = ImageOps.fit(load_image(spec), size, Image.LANCZOS)   # cover + centre crop
+    nbytes = img.width * img.height * 3
+    if nbytes <= BG_CACHE_BYTES:
+        with _bg_lock:
+            if key in _bg_cache:                # another thread cached it while we decoded
+                _bg_cache.move_to_end(key)
+                return _bg_cache[key]
+            _bg_cache[key] = img
+            _bg_cache_bytes += nbytes
+            while _bg_cache_bytes > BG_CACHE_BYTES and len(_bg_cache) > 1:
+                _, old = _bg_cache.popitem(last=False)
+                _bg_cache_bytes -= old.width * old.height * 3
+    return img
 
 
 def background_image(spec: str, size) -> Image.Image:
@@ -246,7 +286,10 @@ def process(img: Image.Image, bg="black", engine="auto", feather=1.2, shift=0,
             mask=None, model=DEFAULT_MODEL, clean=True, soft=False, fx=None,
             src_alpha=None) -> Image.Image:
     """`fx` = optional dict of compose() extras: shadow, trim, square, max_side.
-    `src_alpha` = the image's own transparency (see `load_image_alpha`), kept in the result."""
+    `src_alpha` = the image's own transparency; found automatically for RGBA and colour-key
+    images, or supplied by `load_image_alpha` (which returns RGB)."""
+    if src_alpha is None:
+        src_alpha = image_alpha(img)         # an RGBA / colour-key image keeps its transparency
     if mask is None:
         mask = detect_mask(img, engine, model)
     alpha = make_alpha(img, mask, feather, shift, soft)
@@ -294,14 +337,14 @@ def plan_outputs(files, outdir, tag, overwrite=True):
     """
     outdir = Path(outdir)
     count = Counter(p.stem.lower() for p in files)
-    sources = {os.path.normcase(str(p.resolve())) for p in files}
+    sources = {str(p.resolve()).casefold() for p in files}
     used, plan = set(), {}
     for p in files:
         stem = p.stem if count[p.stem.lower()] == 1 else f"{p.stem}_{p.suffix.lstrip('.').lower()}"
         n, name = 1, f"{stem}_{tag}.png"
         while True:
             dst = outdir / name
-            key = os.path.normcase(str(dst.resolve()))
+            key = str(dst.resolve()).casefold()      # safe on case-insensitive disks too
             if key not in used and key not in sources and (overwrite or not dst.exists()):
                 break
             n += 1
@@ -313,8 +356,11 @@ def plan_outputs(files, outdir, tag, overwrite=True):
 
 def process_folder(folder, outdir=None, bg="black", engine="auto", feather=1.2,
                    shift=0, progress=None, model=DEFAULT_MODEL, clean=True, soft=False,
-                   fx=None, overwrite=True):
+                   fx=None, overwrite=True, warnings=None):
     """Process every image in `folder` (non-recursive). Returns (done, failures, outdir).
+
+    `warnings`: optional list that receives ``(file name, note)`` whenever an engine fell back
+    (for example Auto could not run the AI model and used classic).
 
     `done` counts only files that were completely written. Raises OSError if the output
     folder cannot be created."""
@@ -330,10 +376,47 @@ def process_folder(folder, outdir=None, bg="black", engine="auto", feather=1.2,
             progress(i, len(files), p.name)
         try:
             rgb, src_alpha = load_image_alpha(p)
-            out = process(rgb, bg, engine, feather, shift, model=model, clean=clean,
+            mask, info = detect_mask_info(rgb, engine, model)
+            if info["note"] and warnings is not None:
+                warnings.append((p.name, info["note"]))
+            out = process(rgb, bg, engine, feather, shift, mask=mask, model=model, clean=clean,
                           soft=soft, fx=fx, src_alpha=src_alpha)
             save_png(out, plan[p])
             done += 1
         except Exception as e:  # keep going; report at the end
             failures.append((p.name, str(e)))
     return done, failures, outdir
+
+
+def render_view(src, mask, box, size, bg, feather=1.2, shift=0, clean=True, shadow=0.0,
+                src_alpha=None, margin_cap=512):
+    """What the part `box` (left, top, right, bottom, in picture pixels) of the finished
+    picture looks like at `size` pixels: the live preview.
+
+    Effects that reach into the view from outside it (a shadow cast by a part of the subject
+    that is off screen, edge softening, halo clean-up) are computed on a wider area and then
+    cropped, so the view matches the export. The extra margin is capped at `margin_cap`
+    preview pixels; shadows from parts of the picture further away than that are not shown.
+    """
+    W, H = src.size
+    il, it, ir, ib = box
+    s = size[0] / (ir - il)
+    need = 16 + 4 * feather + abs(shift) * s
+    if shadow > 0:
+        need = max(need, max(W, H) * s * 0.07)
+    m = math.ceil(min(margin_cap, need) / s)
+    ebox = (max(0, il - m), max(0, it - m), min(W, ir + m), min(H, ib + m))
+    esize = (max(1, round((ebox[2] - ebox[0]) * s)), max(1, round((ebox[3] - ebox[1]) * s)))
+    res = Image.NEAREST if s >= 4 else (Image.LANCZOS if s < 1 else Image.BILINEAR)
+    ctx = src.resize(esize, res, box=ebox)
+    mm = cv2.resize(mask[ebox[1]:ebox[3], ebox[0]:ebox[2]], esize,
+                    interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_LINEAR)
+    a = refine_alpha(mm, feather * s, int(round(shift * s)))
+    if src_alpha is not None:
+        a = ImageChops.multiply(a, src_alpha.resize(esize, Image.BILINEAR, box=ebox))
+    layer = None
+    if bg not in BG_COLORS and bg != "transparent" and not bg.startswith("#"):
+        layer = background_view(bg, (W, H), ebox, esize)
+    out = compose(ctx, a, bg, clean, shadow=shadow, shadow_side=max(W, H) * s, bg_layer=layer)
+    ox, oy = round((il - ebox[0]) * s), round((it - ebox[1]) * s)
+    return out.crop((ox, oy, ox + size[0], oy + size[1]))

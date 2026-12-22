@@ -37,8 +37,9 @@ def test_stale_detection_cannot_overwrite_the_new_document(app, tmp_path, monkey
     pump(app, 0.2)
     assert app.busy                                   # A's detection is pending
     app.load_path(b)                                  # opening B cancels it
+    pump(app, 0.3)
+    gate.set()                                        # A's late result arrives (B waits for it)
     wait_for_mask(app)
-    gate.set()                                        # A's late result arrives now
     pump(app, 0.4)
     assert app.src.size == (20, 20) and app.mask.shape == (20, 20)
     assert app.hints.shape == (20, 20) and app.busy is False
@@ -211,3 +212,127 @@ def test_degenerate_masks_are_flagged_not_called_ok(app, scene_path, monkeypatch
     app.load_path(str(scene_path))
     wait_for_mask(app)
     assert expected in app.status.cget("text")
+
+
+# ================================================================ re-review (1.4.1)
+def test_unrelated_callback_failure_does_not_disturb_a_running_save(app):
+    """R-001: the generic handler used to clear busy and the job token."""
+    app.busy, app._job, app._job_kind = True, 7, "save"
+    app.q.put(lambda: 1 / 0)
+    pump(app, 0.3)
+    assert (app.busy, app._job, app._job_kind) == (True, 7, "save")
+    assert "INTERNAL ERROR" in app.status.cget("text")
+    app.busy, app._job, app._job_kind = False, None, None
+
+
+def test_failed_open_keeps_the_pending_detection(app, tmp_path, monkeypatch):
+    """R-002: a bad replacement file used to cancel the valid pending result."""
+    good = _png(tmp_path / "a.png", (10, 10))
+    bad = tmp_path / "bad.png"
+    bad.write_bytes(b"not an image")
+    gate = threading.Event()
+
+    def slow(img, engine, model):
+        gate.wait(10)
+        return np.full((img.height, img.width), 255, np.uint8), _fake_info()
+
+    shown = []
+    monkeypatch.setattr(gui.messagebox, "showerror", lambda *a, **k: shown.append(a))
+    monkeypatch.setattr(gui, "detect_mask_info", slow)
+    app.load_path(good)
+    pump(app, 0.2)
+    assert app.busy
+    app.load_path(str(bad))                         # fails to decode
+    assert shown and app.busy and app.src.size == (10, 10)
+    gate.set()
+    wait_for_mask(app)
+    assert app.mask.shape == (10, 10) and app.busy is False
+
+
+def test_undo_history_never_exceeds_its_budget_even_for_one_step(app, scene_path):
+    """R-007: one snapshot used to be kept even when larger than the budget."""
+    app.load_path(str(scene_path))
+    wait_for_mask(app)
+    raw = app.mask.nbytes + app.hints.nbytes
+    app.UNDO_BYTES = raw // 4                       # a single raw step cannot fit
+    for _ in range(3):
+        app._push_undo()
+    assert sum(app._step_bytes(e) for e in app.undo) <= app.UNDO_BYTES
+    assert app.undo                                 # compressed steps still allow undo
+    before = app.mask.copy()
+    app.mask[:] = 0
+    app.undo_last()
+    assert np.array_equal(app.mask, before)         # and restore exactly
+    app.UNDO_BYTES = 10                             # absurdly small: history dropped, not exceeded
+    app._push_undo()
+    assert sum(app._step_bytes(e) for e in app.undo) <= 10
+
+
+def test_only_one_heavy_worker_runs_at_a_time(app, tmp_path, monkeypatch):
+    """R-007: a cancelled detection used to keep running beside the next one."""
+    running, peak, lock = [0], [0], threading.Lock()
+    gate = threading.Event()
+
+    def counted(img, engine, model):
+        with lock:
+            running[0] += 1
+            peak[0] = max(peak[0], running[0])
+        if img.size == (10, 10):
+            gate.wait(5)
+        else:
+            time.sleep(0.2)
+        with lock:
+            running[0] -= 1
+        return np.full((img.height, img.width), 255, np.uint8), _fake_info()
+
+    monkeypatch.setattr(gui, "detect_mask_info", counted)
+    app.load_path(_png(tmp_path / "a.png", (10, 10)))
+    pump(app, 0.2)
+    app.load_path(_png(tmp_path / "b.png", (20, 20)))
+    pump(app, 0.3)
+    gate.set()
+    wait_for_mask(app)
+    pump(app, 0.5)
+    assert peak[0] == 1 and app.mask.shape == (20, 20)
+
+
+def test_gui_batch_summary_names_images_that_used_the_fallback(app, tmp_path, monkeypatch):
+    """F-001: a fallback during a GUI batch used to look like ordinary success."""
+    shown = []
+    monkeypatch.setattr(gui.messagebox, "showinfo", lambda *a, **k: shown.append(a[1]))
+    _png(tmp_path / "x.png", (20, 20))
+
+    def fake(folder, progress=None, warnings=None, **kw):
+        warnings.append(("x.png", "AI model failed (OSError): used classic"))
+        return 1, [], tmp_path / "out"
+
+    monkeypatch.setattr(gui, "process_folder", fake)
+    app.batch(folder=tmp_path)
+    t = time.time()
+    while not shown and time.time() - t < 10:
+        pump(app, 0.05)
+    assert shown and "classic engine" in shown[0] and "x.png" in shown[0]
+    assert "FALLBACK" in app.status.cget("text")
+
+
+def test_superseded_waiting_job_is_skipped_not_run(app, tmp_path, monkeypatch):
+    """A detection queued behind a running one, then superseded, never starts."""
+    started, gate = [], threading.Event()
+
+    def tracked(img, engine, model):
+        started.append(img.size)
+        if img.size == (10, 10):
+            gate.wait(5)
+        return np.full((img.height, img.width), 255, np.uint8), _fake_info()
+
+    monkeypatch.setattr(gui, "detect_mask_info", tracked)
+    app.load_path(_png(tmp_path / "a.png", (10, 10)))
+    pump(app, 0.2)
+    app.load_path(_png(tmp_path / "b.png", (20, 20)))      # waits behind A
+    pump(app, 0.2)
+    app.load_path(_png(tmp_path / "c.png", (30, 30)))      # supersedes B while it waits
+    pump(app, 0.2)
+    gate.set()
+    wait_for_mask(app)
+    pump(app, 0.4)
+    assert (20, 20) not in started and app.mask.shape == (30, 30)

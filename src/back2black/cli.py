@@ -63,17 +63,20 @@ def main(argv=None):
         from .gui import run_gui
         run_gui()
         return 0
+    # Explicit requests are strict; --engine auto falls back and says so.
     if a.engine == "ai" and not rembg_available():
-        print('note: rembg not installed (pip install "back2black[ai]"); using the classic '
-              "engine", file=sys.stderr)
-    elif a.engine == "auto" and not rembg_available():
+        print('error: --engine ai needs rembg: pip install "back2black[ai]" '
+              "(or use --engine auto / classic)", file=sys.stderr)
+        return 2
+    if a.soft_edges and not soft_edges_available():
+        print('error: --soft-edges needs pymatting: pip install "back2black[soft]"',
+              file=sys.stderr)
+        return 2
+    if a.engine == "auto" and not rembg_available():
         print('tip: install the AI engine for much better results: pip install "back2black[ai]"',
               file=sys.stderr)
 
-    if a.soft_edges and not soft_edges_available():
-        print('note: pymatting not installed (pip install "back2black[soft]"); '
-              "soft edges skipped", file=sys.stderr)
-    elif a.soft_edges:
+    if a.soft_edges:
         print("note: the first soft-edges run compiles the matting code (up to ~30 s); "
               "later runs are fast", file=sys.stderr)
     for name, val, lo, hi in (("--shadow", a.shadow, 0, 1), ("--feather", a.feather, 0, 64),
@@ -81,7 +84,7 @@ def main(argv=None):
         if not (isinstance(val, (int, float)) and math.isfinite(val) and lo <= val <= hi):
             ap.error(f"{name} must be between {lo} and {hi}")
     fx = dict(shadow=a.shadow, trim=a.trim, square=a.square, max_side=a.max_size)
-    soft = a.soft_edges and soft_edges_available()
+    soft = a.soft_edges
     src = Path(a.path)
     try:
         if src.is_dir():
@@ -93,12 +96,15 @@ def main(argv=None):
 
 
 def _run_folder(a, src, soft, fx):
+    notes = []
     done, fails, outdir = process_folder(
         src, a.output, a.bg, a.engine, a.feather, a.shift,
         progress=lambda i, n, name: print(f"[{i}/{n}] {name}"),
         model=a.model, clean=not a.no_clean, soft=soft, fx=fx,
-        overwrite=not a.keep_existing)
+        overwrite=not a.keep_existing, warnings=notes)
     print(f"{done} saved to {outdir}")
+    for n, note in notes:
+        print(f"note {n}: {note}", file=sys.stderr)
     for n, e in fails:
         print(f"FAILED {n}: {e}", file=sys.stderr)
     return 1 if fails else 0
@@ -115,7 +121,7 @@ def _run_file(a, src, soft, fx):
         dst = dst.with_name(f"{dst.stem}_{n}{dst.suffix}")
     rgb, src_alpha = load_image_alpha(src)
     mask, info = detect_mask_info(rgb, a.engine, a.model)
-    if info["note"] and rembg_available():          # the AI model failed to run
+    if info["note"]:                                # Auto had to fall back
         print(f"note: {info['note']}", file=sys.stderr)
     out = process(rgb, a.bg, a.engine, a.feather, a.shift, mask=mask,
                   clean=not a.no_clean, soft=soft, fx=fx, src_alpha=src_alpha)

@@ -1,5 +1,7 @@
-# Build-time dependency bounds, taken from the versions the Linux builds were tested with
-# (Python 3.12, December 2026). Windows and macOS builds have not been run by the author.
+# Build-time dependency CONSTRAINTS (only pyinstaller is an exact pin; the rest are ranges
+# around the versions the Linux builds were tested with, Python 3.12, December 2026).
+# For an exact, repeatable environment see packaging/tested-environment-linux.txt.
+# Windows and macOS builds have not been run by the author.
 pyinstaller==6.22.3
 numpy>=2.0,<3
 pillow>=11,<14

@@ -5,11 +5,12 @@ import queue
 import sys
 import threading
 import traceback
+import zlib
 from pathlib import Path
 
 import cv2
 import numpy as np
-from PIL import Image, ImageChops
+from PIL import Image
 
 from . import settings as prefs
 from .detect import (
@@ -20,17 +21,15 @@ from .detect import (
 from .engine import (
     IMG_EXT,
     MAX_SIDES,
-    background_view,
     bg_tag,
-    compose,
     detect_mask_info,
     list_images,
     load_image,
     load_image_alpha,
     process,
     process_folder,
-    refine_alpha,
     rembg_available,
+    render_view,
     save_png,
     soft_edges_available,
 )
@@ -68,6 +67,20 @@ MONO = ("Consolas", 10)
 if HAVE_TK:
     _Base = TkinterDnD.Tk if HAVE_DND else tk.Tk
 
+    class _Snap:
+        """One undo step kept compressed (used when a picture is too large to keep raw copies)."""
+
+        def __init__(self, mask, hints):
+            self.shape = mask.shape
+            self._m = zlib.compress(mask.tobytes(), 1)
+            self._h = zlib.compress(hints.tobytes(), 1)
+            self.nbytes = len(self._m) + len(self._h)
+
+        def unpack(self):
+            m = np.frombuffer(zlib.decompress(self._m), np.uint8).reshape(self.shape).copy()
+            h = np.frombuffer(zlib.decompress(self._h), np.uint8).reshape(self.shape).copy()
+            return m, h
+
     class App(_Base):
         def __init__(self):
             super().__init__()
@@ -90,6 +103,7 @@ if HAVE_TK:
             self._job = None         # token of the running background job
             self._job_kind = None    # "detect" | "refine" (cancellable) | "save" | "batch"
             self._job_seq = 0
+            self._work_lock = threading.Lock()   # at most one heavy computation at a time
             self.show_orig = False
             self.undo = []
             self.q = queue.Queue()
@@ -517,10 +531,8 @@ if HAVE_TK:
                     try:
                         cb()
                     except Exception as exc:        # visible, but the app keeps running
-                        traceback.print_exc()
-                        self.busy = False
-                        self._job = self._job_kind = None
-                        self.set_status(f"INTERNAL ERROR: {type(exc).__name__}")
+                        traceback.print_exc()       # job bookkeeping is left alone: a running
+                        self.set_status(f"INTERNAL ERROR: {type(exc).__name__}")  # save goes on
             finally:
                 try:
                     self._poll_id = self.after(60, self._poll)
@@ -542,7 +554,10 @@ if HAVE_TK:
 
             def run():
                 try:
-                    result = work()
+                    with self._work_lock:       # a cancelled job may still be running: wait
+                        if token != self._job:  # superseded while waiting: skip the work
+                            return
+                        result = work()
                 except Exception as exc:
                     self.q.put(lambda err=exc: self._job_failed(token, err))
                     return
@@ -580,17 +595,16 @@ if HAVE_TK:
                 self.load_path(p)
 
         def load_path(self, p):
-            if self.busy:
-                if self._job_kind in ("detect", "refine"):
-                    self._cancel_doc_job()          # its result would be for the old image
-                else:
-                    self.set_status("BUSY: WAIT FOR THE SAVE / BATCH TO FINISH")
-                    return
-            try:
+            if self.busy and self._job_kind in ("save", "batch"):
+                self.set_status("BUSY: WAIT FOR THE SAVE / BATCH TO FINISH")
+                return
+            try:                      # decode first: a bad file must not disturb the open image
                 img, alpha = load_image_alpha(p)
             except Exception as e:
                 messagebox.showerror("back2Black", f"Cannot open image:\n{e}")
                 return
+            if self.busy:             # a detect / refine of the old image: drop its result
+                self._cancel_doc_job()
             self.doc_id += 1
             self.src, self.src_alpha, self.path, self.mask = img, alpha, Path(p), None
             self._remember_dir(p)
@@ -674,12 +688,18 @@ if HAVE_TK:
                 self.q.put(lambda: self.set_status(f"BATCH {i}/{n}  {name}"))
 
             def work():
-                return process_folder(folder, progress=prog, **cfg)
+                notes = []
+                return process_folder(folder, progress=prog, warnings=notes, **cfg), notes
 
             def done(res):
-                n_ok, fails, outdir = res
-                self.set_status(f"BATCH DONE {n_ok} OK, {len(fails)} FAILED")
+                (n_ok, fails, outdir), notes = res
+                self.set_status(f"BATCH DONE {n_ok} OK, {len(fails)} FAILED"
+                                + (f", {len(notes)} USED FALLBACK" if notes else ""))
                 msg = f"{n_ok} image(s) saved to:\n{outdir}"
+                if notes:
+                    msg += (f"\n\n{len(notes)} image(s) used the classic engine because the AI "
+                            "model could not run:\n" + ", ".join(n for n, _ in notes[:8])
+                            + (" ..." if len(notes) > 8 else ""))
                 if fails:
                     msg += "\n\nFailed:\n" + "\n".join(f"{n}: {e}" for n, e in fails[:8])
                 messagebox.showinfo("back2Black", msg)
@@ -687,23 +707,32 @@ if HAVE_TK:
             self._start_job("batch", "BATCH STARTING...", work, done, doc_bound=False)
 
         # ---------- tools: brush, wand, box, refine ----------
-        UNDO_BYTES = 160 * 1024 * 1024          # history budget (mask + hints per step)
+        UNDO_BYTES = 160 * 1024 * 1024          # hard limit for the whole undo history
+
+        @staticmethod
+        def _step_bytes(e):
+            return e.nbytes if isinstance(e, _Snap) else e[0].nbytes + e[1].nbytes
 
         def _push_undo(self):
             if self.mask is None:
                 return
-            self.undo.append((self.mask.copy(), self.hints.copy()))
+            raw = self.mask.nbytes + self.hints.nbytes
+            # large pictures: keep the step compressed (masks compress very well)
+            entry = (self.mask.copy(), self.hints.copy()) if raw * 2 <= self.UNDO_BYTES \
+                else _Snap(self.mask, self.hints)
+            self.undo.append(entry)
             del self.undo[:-10]
-            step = self.mask.nbytes + self.hints.nbytes
-            while len(self.undo) > 1 and len(self.undo) * step > self.UNDO_BYTES:
-                del self.undo[0]
+            while self.undo and sum(map(self._step_bytes, self.undo)) > self.UNDO_BYTES:
+                del self.undo[0]            # oldest first; even the newest goes if it alone
+                                            # cannot fit, so the limit always holds
 
         def undo_last(self):
             if self.busy:
                 self.set_status("BUSY: UNDO AFTER THE CURRENT OPERATION")
                 return
             if self.undo:
-                self.mask, self.hints = self.undo.pop()
+                e = self.undo.pop()
+                self.mask, self.hints = e.unpack() if isinstance(e, _Snap) else e
                 self.set_status("UNDO")
                 self._render()
 
@@ -1126,22 +1155,11 @@ if HAVE_TK:
                 if self.show_orig or self.mask is None:
                     img = self._small
                 else:
-                    m = cv2.resize(self.mask[it:ib, il:ir], size,
-                                   interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_LINEAR)
-                    a = refine_alpha(m, self.feather.get() * s, int(round(self.shift.get() * s)))
-                    if self.src_alpha is not None:
-                        a = ImageChops.multiply(
-                            a, self.src_alpha.resize(size, Image.BILINEAR, box=box))
-                    spec = self._bg_spec()
-                    layer = None
-                    if spec not in ("black", "white", "transparent") and not spec.startswith("#"):
-                        try:                 # image background laid out as in the export
-                            layer = background_view(spec, self.src.size, box, size)
-                        except Exception:
-                            layer = None
-                    img = compose(self._small, a, spec, self.clean.get(),
-                                  shadow=self.shadow.get() / 100.0,
-                                  shadow_side=max(W, H) * s, bg_layer=layer)
+                    img = render_view(
+                        self.src, self.mask, box, size, self._bg_spec(),
+                        feather=self.feather.get(), shift=self.shift.get(),
+                        clean=self.clean.get(), shadow=self.shadow.get() / 100.0,
+                        src_alpha=self.src_alpha)
                 if img.mode == "RGBA":
                     img = Image.alpha_composite(
                         self._checker(size).convert("RGBA"), img).convert("RGB")

@@ -201,8 +201,9 @@ def detect_mask_info(img: Image.Image, engine: str = "auto", model: str = DEFAUL
     """Like `detect_mask`, but also says what really happened.
 
     Returns ``(mask, info)`` with ``info = {"engine": "ai" | "classic", "model": str | None,
-    "note": str}``. ``note`` is empty unless the engine asked for could not be used (rembg
-    missing, or the model failed to load), in which case the classic engine ran instead.
+    "note": str}``. Asking for ``"ai"`` explicitly is strict: without rembg, or if the model
+    cannot run, an error is raised. ``"auto"`` is permissive: it falls back to the classic
+    engine and says why in ``note``.
     """
     if engine not in ENGINES:
         raise ValueError(f"engine must be one of {ENGINES}")
@@ -212,7 +213,7 @@ def detect_mask_info(img: Image.Image, engine: str = "auto", model: str = DEFAUL
     if engine != "classic":
         if not rembg_available():
             if engine == "ai":
-                note = "AI engine not installed: used classic"
+                raise RuntimeError('the AI engine needs rembg: pip install "back2black[ai]"')
         else:
             try:
                 return ai_mask(img, model), {"engine": "ai", "model": model, "note": ""}

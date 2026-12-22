@@ -46,7 +46,8 @@ def test_module_entry_point(scene_path, tmp_path):
 
 
 def test_soft_edges_flag(scene_path, tmp_path):
+    pytest.importorskip("pymatting")        # without it the flag is an error (see test_hardening)
     dst = tmp_path / "s.png"
     assert main([str(scene_path), "--bg", "transparent", "--engine", "classic",
                  "--soft-edges", "-o", str(dst)]) == 0
-    assert dst.exists()      # without pymatting the flag only prints a note
+    assert dst.exists()

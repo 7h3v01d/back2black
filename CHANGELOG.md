@@ -1,5 +1,40 @@
 # Changelog
 
+## 1.4.3
+
+Small clean-ups from the release-candidate review; no new features.
+
+- A GUI batch now reports images that used the classic engine because the AI model could not
+  run (status line and summary), as the command line already did.
+- Two threads decoding the same background image at once no longer count its size twice in the
+  cache budget.
+- A detection waiting behind a running one is skipped if it was superseded in the meantime.
+- Test housekeeping: the CLI soft-edges test now skips when pymatting is not installed.
+
+## 1.4.2
+
+From the re-review of 1.4.1.
+
+- A failing, unrelated callback no longer clears the state of a running save or batch.
+- Opening a file that cannot be decoded no longer throws away the pending detection of the
+  image that is open: the new file is decoded first.
+- Only one heavy computation runs at a time, so a cancelled detection cannot pile up beside the
+  next one.
+- Undo history is a hard limit: large steps are kept compressed, and nothing stays that cannot
+  fit. Background-image caching is limited by bytes and never caches solid colours.
+- All forms of existing transparency are recognised (alpha, palette, and single-colour
+  transparency of RGB and grey PNGs), rotated with the picture, and RGBA images passed
+  straight to the library keep their transparency.
+- Explicit `--engine ai` / `--soft-edges` without the optional package is now an error (as
+  documented); Auto still falls back. Batch runs report per-file fallbacks.
+- Output-name collisions are decided case-insensitively on every system.
+- The preview renders a wider area than the visible one, so shadows and edge effects from
+  parts outside the view match the export (the margin is capped at about 500 preview pixels).
+- Release checks: the AI self-test now runs the matting solve on a known soft-edged picture,
+  and the extracted archive is also started as a real window (`--selftest-gui`). The exact
+  tested package versions are saved in `packaging/tested-environment-linux.txt`; the
+  constraints file is described as ranges.
+
 ## 1.4.1 (hardening)
 
 From an independent review of 1.4.0. Each fix has a regression test.
