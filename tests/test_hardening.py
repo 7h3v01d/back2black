@@ -349,6 +349,8 @@ def test_case_different_names_get_distinct_destinations_even_on_case_insensitive
     files = [tmp_path / "Photo.jpg", tmp_path / "photo.jpg"]    # two files on a case-sensitive disk
     for f in files:
         _save(f)
+    if os.path.samefile(*files):          # Windows / default macOS: it is one file, nothing to plan
+        pytest.skip("this filesystem is case-insensitive")
     plan = engine.plan_outputs(files, tmp_path / "o", "black")
     keys = {str(p).casefold() for p in plan.values()}
     assert len(keys) == 2

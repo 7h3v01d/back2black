@@ -9,7 +9,9 @@ Small clean-ups from the release-candidate review; no new features.
 - Two threads decoding the same background image at once no longer count its size twice in the
   cache budget.
 - A detection waiting behind a running one is skipped if it was superseded in the meantime.
-- Test housekeeping: the CLI soft-edges test now skips when pymatting is not installed.
+- Test housekeeping: the CLI soft-edges test now skips when pymatting is not installed, and
+  the case-collision test skips on case-insensitive filesystems (it failed on Windows, where
+  `Photo.jpg` and `photo.jpg` are one file; the application itself was right).
 
 ## 1.4.2
 
